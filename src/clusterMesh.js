@@ -21,12 +21,69 @@ const CLUSTER_SECRET = (_envClusterSecret && _envClusterSecret !== LEGACY_LEAKED
     ? _envClusterSecret
     : DEFAULT_ROTATED_CLUSTER_SECRET;
 
+function getClusterSecretCandidates() {
+    const raw = [
+        process.env.CLUSTER_SECRET,
+        process.env.MESH_CLUSTER_SECRET,
+        process.env.WORKER_CLUSTER_SECRET,
+        DEFAULT_ROTATED_CLUSTER_SECRET,
+        ...(process.env.DISABLE_LEGACY_CLUSTER_SECRET === 'true' ? [] : [LEGACY_LEAKED_CLUSTER_SECRET])
+    ];
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+        const clean = String(item || '').trim();
+        if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            out.push(clean);
+        }
+    }
+    return out;
+}
+
+function timingSafeSecretMatch(provided, expected) {
+    const a = crypto.createHash('sha256').update(String(provided || ''), 'utf8').digest();
+    const b = crypto.createHash('sha256').update(String(expected || ''), 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+}
+
 function verifyClusterSecret(candidate) {
     const provided = String(candidate || '').trim();
-    if (!provided || provided === LEGACY_LEAKED_CLUSTER_SECRET) return false;
-    const a = Buffer.from(provided, 'utf8');
-    const b = Buffer.from(CLUSTER_SECRET, 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (!provided) return false;
+    let matched = false;
+    for (const expected of getClusterSecretCandidates()) {
+        if (timingSafeSecretMatch(provided, expected)) {
+            matched = true;
+        }
+    }
+    return matched;
+}
+
+async function postMeshActionWithFallback(url, bodyObj, timeoutMs = 10000) {
+    const secrets = getClusterSecretCandidates();
+    let lastErr = null;
+    for (const secret of secrets) {
+        try {
+            return await httpClient.post(
+                url,
+                { ...bodyObj, secret },
+                {
+                    timeout: timeoutMs,
+                    headers: {
+                        'x-cluster-secret': secret,
+                        'Content-Type': 'application/json'
+                    }
+                }
+            );
+        } catch (err) {
+            lastErr = err;
+            if (err?.response?.status === 401) {
+                continue;
+            }
+            throw err;
+        }
+    }
+    throw lastErr || new Error('Cluster authentication failed');
 }
 
 // 50 Main Bot Cluster Servers (Heroku + Railway Hub)
@@ -238,24 +295,20 @@ async function broadcastToAllClusters(action, payload = {}, options = {}) {
         if (markDedup(dedupKey, 12000)) return [];
     }
     const targets = options.miniOnly ? getMiniNodes(false) : getAllMeshTargets(false);
-    const timeoutMs = (action === 'chfollow' || action === 'chunfollow' || action === 'chreact' || action === 'chvote' || action === 'gcjoin' || action === 'gcleave') ? 45000 : 8000;
+    const timeoutMs = (action === 'gcjoin' || action === 'gcleave') ? 25000 : 12000;
     const self = getSelfUrl() || 'sigmamini';
-    const BATCH_SIZE = 25;
+    const BATCH_SIZE = 50;
     const results = [];
 
     for (let i = 0; i < targets.length; i += BATCH_SIZE) {
         const batch = targets.slice(i, i + BATCH_SIZE);
         const batchRes = await Promise.allSettled(batch.map((baseUrl) =>
-            httpClient.post(`${baseUrl}/api/cluster-action`, {
+            postMeshActionWithFallback(`${baseUrl}/api/cluster-action`, {
                 action,
                 fromNode: self,
-                secret: CLUSTER_SECRET,
                 payload,
                 timestamp: Date.now()
-            }, {
-                timeout: timeoutMs,
-                headers: { 'x-cluster-secret': CLUSTER_SECRET, 'Content-Type': 'application/json' }
-            }).then((r) => ({ url: baseUrl, ok: true, data: r.data }))
+            }, timeoutMs).then((r) => ({ url: baseUrl, ok: true, data: r.data }))
               .catch((e) => ({ url: baseUrl, ok: false, error: e.message }))
         ));
         for (const r of batchRes) {
@@ -272,16 +325,12 @@ async function resolveFromClusters(action, payload, isValid) {
         let done = false;
         if (!pending) return resolve(null);
         for (const baseUrl of targets) {
-            httpClient.post(`${baseUrl}/api/cluster-action`, {
+            postMeshActionWithFallback(`${baseUrl}/api/cluster-action`, {
                 action,
                 fromNode: getSelfUrl() || 'sigmamini',
-                secret: CLUSTER_SECRET,
                 payload,
                 timestamp: Date.now()
-            }, {
-                timeout: 4500,
-                headers: { 'x-cluster-secret': CLUSTER_SECRET, 'Content-Type': 'application/json' }
-            }).then((res) => {
+            }, 4500).then((res) => {
                 if (!done && isValid(res?.data)) {
                     done = true;
                     resolve(res.data);
@@ -343,16 +392,12 @@ async function resolveChannelViaMainMesh(code, localSocks = []) {
         let done = false;
         if (!pending) return resolve(null);
         for (const baseUrl of targets) {
-            httpClient.post(`${baseUrl}/api/cluster-action`, {
+            postMeshActionWithFallback(`${baseUrl}/api/cluster-action`, {
                 action: 'resolve_channel',
                 fromNode: getSelfUrl() || 'sigmamini',
-                secret: CLUSTER_SECRET,
                 payload: { code: cleanCode, noRelay: true },
                 timestamp: Date.now()
-            }, {
-                timeout: 5500,
-                headers: { 'x-cluster-secret': CLUSTER_SECRET, 'Content-Type': 'application/json' }
-            }).then((res) => {
+            }, 5500).then((res) => {
                 const d = res?.data?.jid ? res.data : (res?.data?.data?.jid ? res.data.data : null);
                 if (!done && d?.jid && /^\d+@newsletter$/.test(d.jid)) {
                     done = true;
@@ -707,20 +752,43 @@ async function handleIncomingClusterAction(body, runtime = {}) {
 
         case 'chreact': {
             const { jid, code, serverId, emojiPool, customEmojis, emoji } = payload || {};
-            if (!serverId) return { nodeId: nodeLabel, ok: false, error: 'Missing serverId' };
-            const targetJid = await resolveNewsletterJidLocal(sock, jid, code);
-            if (!targetJid || !socks.length) return { nodeId: nodeLabel, ok: false };
+            if (!serverId || !socks.length) return { nodeId: nodeLabel, ok: false, error: 'Missing serverId or sockets' };
+            let targetJid = (jid && /^\d+@newsletter$/.test(String(jid).trim())) ? String(jid).trim() : null;
+            if (!targetJid && code) {
+                for (const s of socks.slice(0, 4)) {
+                    targetJid = await resolveNewsletterJidLocal(s, null, code);
+                    if (targetJid) break;
+                }
+            }
+            if (!targetJid) return { nodeId: nodeLabel, ok: false };
+            const seenDigits = new Set();
+            const uniqueSocks = [];
+            for (const s of socks) {
+                const digits = configStore.normalizeDigits(s?.user?.id) || String(uniqueSocks.length);
+                if (seenDigits.has(digits)) continue;
+                seenDigits.add(digits);
+                uniqueSocks.push(s);
+            }
             const pool = (Array.isArray(emojiPool) && emojiPool.length) ? emojiPool : (Array.isArray(customEmojis) && customEmojis.length ? customEmojis : [emoji || '❤️']);
             let reactedCount = 0;
-            for (const s of socks) {
+            for (let idx = 0; idx < uniqueSocks.length; idx++) {
+                const s = uniqueSocks[idx];
                 if (typeof s.newsletterReactMessage !== 'function') continue;
-                const chosen = pool[Math.floor(Math.random() * pool.length)];
-                await withTimeout(s.newsletterReactMessage(targetJid, String(serverId), chosen), 6000, 'Cluster chreact')
-                    .then(() => { reactedCount++; })
-                    .catch(() => {});
-                if (socks.length > 1) await sleep(350);
+                const chosen = pool[idx % pool.length];
+                let ok = false;
+                try {
+                    await withTimeout(s.newsletterReactMessage(targetJid, String(serverId), chosen), 5000, 'Cluster chreact');
+                    ok = true;
+                } catch (_) {
+                    await sleep(200);
+                    await withTimeout(s.newsletterReactMessage(targetJid, String(serverId), chosen), 5000, 'Cluster chreact retry')
+                        .then(() => { ok = true; })
+                        .catch(() => {});
+                }
+                if (ok) reactedCount++;
+                if (idx < uniqueSocks.length - 1) await sleep(220);
             }
-            return { nodeId: nodeLabel, ok: reactedCount > 0, reactedCount, target: `${targetJid}/${serverId}` };
+            return { nodeId: nodeLabel, ok: reactedCount > 0, reactedCount, sessionsProcessed: uniqueSocks.length, target: `${targetJid}/${serverId}` };
         }
 
         case 'chvote': {
@@ -760,9 +828,9 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                             jid: chJid,
                             name: ch?.name || 'WhatsApp Channel',
                             link: ch?.link || '',
-                            code: ch?.code || ''
+                            code: ch?.code || ch?.inviteCode || ''
                         });
-                        if (!list.some((prev) => prev.jid === chJid)) toFollow.push(chJid);
+                        if (payload?.forceSync || !list.some((prev) => prev.jid === chJid)) toFollow.push(chJid);
                     }
                 }
                 list = nextList;
@@ -775,16 +843,20 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                         jid: payload.channel.jid,
                         name: payload.channel.name || 'WhatsApp Channel',
                         link: payload.channel.link || '',
-                        code: payload.channel.code || ''
+                        code: payload.channel.code || payload.channel.inviteCode || ''
                     });
                 }
                 toFollow.push(payload.channel.jid);
             }
 
             configStore.updateConfig({ autoFollowChannels: list });
+            let tm = null;
+            try { tm = require('./tenantManager'); } catch (_) {}
+            if (tm && typeof tm.pushPlatformControlsSync === 'function') {
+                tm.pushPlatformControlsSync({ mandatoryAfc: list }).catch(() => {});
+            }
+
             if (socks.length && toFollow.length) {
-                let tm = null;
-                try { tm = require('./tenantManager'); } catch (_) {}
                 for (const s of socks) {
                     const sPhone = configStore.normalizeDigits(s?.user?.id);
                     for (const jid of toFollow) {
@@ -793,7 +865,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                             if (tm && sPhone) tm.markFollowedAfcJid(sPhone, jid);
                             await s.subscribeNewsletterUpdates?.(jid).catch(() => {});
                         } catch (_) {}
-                        await sleep(300);
+                        await sleep(250);
                     }
                 }
             }

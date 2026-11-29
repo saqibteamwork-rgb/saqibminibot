@@ -830,6 +830,7 @@ async function handleChautofollow(ctx, forcedSub = null) {
             name: info.name,
             link: targetArg && targetArg.includes('whatsapp.com/channel/') ? targetArg : '',
             code: info.inviteCode || '',
+            addedBy: 'MR SAQIB',
             addedAt: Date.now()
         };
         if (!list.some((x) => x.jid === info.jid)) {
@@ -897,6 +898,7 @@ async function handleChautofollow(ctx, forcedSub = null) {
         const channelsMap = Object.fromEntries(list.map((c) => [c.jid, c]));
         clusterMesh.broadcastToAllClusters('sync_auto_follow', {
             action: 'sync',
+            forceSync: true,
             data: { channels: channelsMap, updatedAt: Date.now() }
         }).catch(() => {});
         return ctx.reply(`⚡ Cross-Bot Auto-Follow sync completed: *${done}* follows across *${targets.length}* local bots + broadcasted to ${getMeshCount()} servers.`);

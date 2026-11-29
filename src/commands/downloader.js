@@ -65,11 +65,39 @@ async function savetubeDownload(url, type = 'audio') {
     return null;
 }
 
+async function faizankhichiDownload(url, type = 'audio', quality = '360') {
+    const id = extractYtId(url);
+    const canonicalUrl = id ? `https://www.youtube.com/watch?v=${id}` : String(url || '').trim();
+    const isAudio = type === 'audio';
+    const endpoint = isAudio
+        ? `https://yt-dl-api.faizankhichi.me/?url=${encodeURIComponent(canonicalUrl)}&format=mp3`
+        : `https://yt-dl-api.faizankhichi.me/?url=${encodeURIComponent(canonicalUrl)}&format=mp4&quality=${quality}`;
+
+    const res = await httpClient.get(endpoint, {
+        timeout: 18000,
+        headers: { 'User-Agent': UA, Accept: 'application/json' }
+    });
+    const d = res.data;
+    if (!d?.success) throw new Error(d?.error || 'faizankhichi api failed');
+    const dlUrl = d.downloadUrl || d.directUrl;
+    if (!dlUrl) throw new Error('faizankhichi empty url');
+    const cleanTitle = (d.title && String(d.title).trim().toLowerCase() !== 'unknown')
+        ? String(d.title).trim()
+        : '';
+    return {
+        url: dlUrl,
+        fallbackUrl: (d.directUrl && d.directUrl !== dlUrl) ? d.directUrl : null,
+        title: cleanTitle,
+        thumb: d.thumbnail || ''
+    };
+}
+
 async function resolveYoutubeMedia(queryOrUrl, type = 'audio') {
     let targetUrl = queryOrUrl;
     let meta = { title: 'YouTube Media', duration: '', author: '', thumb: '' };
 
-    if (!extractYtId(targetUrl)) {
+    const directId = extractYtId(targetUrl);
+    if (!directId) {
         const v = await withTtlCache(`yts1:${queryOrUrl.toLowerCase()}`, 300000, async () => {
             const search = await getYts()(queryOrUrl);
             if (!search?.videos?.length) throw new Error('Koi YouTube result nahi mila.');
@@ -77,10 +105,37 @@ async function resolveYoutubeMedia(queryOrUrl, type = 'audio') {
         });
         targetUrl = v.url;
         meta = { title: v.title, duration: v.timestamp, author: v.author?.name || '', thumb: v.thumbnail };
+    } else {
+        targetUrl = `https://www.youtube.com/watch?v=${directId}`;
+        const vMeta = await withTtlCache(`ytsid:${directId}`, 300000, async () => {
+            return await getYts()({ videoId: directId }).catch(() => null);
+        }).catch(() => null);
+        if (vMeta?.title) {
+            meta = {
+                title: vMeta.title,
+                duration: vMeta.timestamp || '',
+                author: vMeta.author?.name || '',
+                thumb: vMeta.thumbnail || ''
+            };
+        }
     }
 
     return await withTtlCache(`yt:${type}:${targetUrl}`, 600000, async () => {
-        // Race fast primary tiers concurrently; fall back to SaveNow polling if needed
+        // Tier 1 (Primary): yt-dl-api.faizankhichi.me
+        try {
+            const rPrimary = await faizankhichiDownload(targetUrl, type, '360');
+            if (rPrimary?.url) {
+                return {
+                    ...meta,
+                    title: rPrimary.title || meta.title,
+                    thumb: rPrimary.thumb || meta.thumb,
+                    url: rPrimary.url,
+                    fallbackUrl: rPrimary.fallbackUrl || null
+                };
+            }
+        } catch (_) {}
+
+        // Tier 2: Race fallback tiers concurrently; fall back to SaveNow polling if needed
         try {
             return await Promise.any([
                 (async () => {
@@ -168,14 +223,47 @@ async function fetchSocialMedia(url) {
     }
 }
 
+async function fetchMediaBufferSafe(url, maxBytes = 25 * 1024 * 1024) {
+    if (!url) return null;
+    try {
+        const res = await httpClient.get(url, {
+            responseType: 'arraybuffer',
+            timeout: 45000,
+            maxContentLength: maxBytes,
+            headers: { 'User-Agent': UA, Accept: '*/*' }
+        });
+        const ct = String(res.headers?.['content-type'] || '').toLowerCase();
+        if (ct.includes('text/html') || ct.includes('application/json')) return null;
+        const buf = Buffer.from(res.data);
+        return buf.length > 5000 ? buf : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 async function runPlay(ctx) {
     if (!ctx.fullArgs) return ctx.reply(`Usage: *${ctx.prefix}play <song name or YouTube link>*`);
     ctx.react('🎵');
     const r = await resolveYoutubeMedia(ctx.fullArgs, 'audio');
     if (r.thumb) {
-        ctx.sock.sendMessage(ctx.from, { image: { url: r.thumb }, caption: `🎵 *${r.title}*\n⏳ ${r.duration || 'Audio'}\n📥 Sending MP3...` }, ctx.quoteOpt).catch(() => {});
+        ctx.sock.sendMessage(ctx.from, { image: { url: r.thumb }, caption: `🎵 *${r.title}*\n⏳ ${r.duration || 'Audio'}\n📥 Sending Audio...` }, ctx.quoteOpt).catch(() => {});
     }
-    await ctx.sock.sendMessage(ctx.from, { audio: { url: r.url }, mimetype: 'audio/mpeg', fileName: `${r.title.slice(0, 40)}.mp3` }, ctx.quoteOpt);
+    const cleanBase = String(r.title || 'audio').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) || 'audio';
+    let audioBuf = await fetchMediaBufferSafe(r.url);
+    if (!audioBuf && r.fallbackUrl) {
+        audioBuf = await fetchMediaBufferSafe(r.fallbackUrl);
+    }
+    if (audioBuf) {
+        const isFtyp = audioBuf.length > 12 &&
+            (audioBuf.slice(4, 8).toString('ascii') === 'ftyp' || audioBuf.slice(0, 3).toString('hex') === '000000');
+        await ctx.sock.sendMessage(ctx.from, {
+            audio: audioBuf,
+            mimetype: isFtyp ? 'audio/mp4' : 'audio/mpeg',
+            fileName: `${cleanBase}.${isFtyp ? 'm4a' : 'mp3'}`
+        }, ctx.quoteOpt);
+    } else {
+        await ctx.sock.sendMessage(ctx.from, { audio: { url: r.url }, mimetype: 'audio/mpeg', fileName: `${cleanBase}.mp3` }, ctx.quoteOpt);
+    }
     ctx.react('✅');
 }
 
@@ -183,11 +271,20 @@ async function runVideo(ctx) {
     if (!ctx.fullArgs) return ctx.reply(`Usage: *${ctx.prefix}video <video name or YouTube link>*`);
     ctx.react('🎬');
     const r = await resolveYoutubeMedia(ctx.fullArgs, 'video');
-    await ctx.sock.sendMessage(ctx.from, {
-        video: { url: r.url },
-        mimetype: 'video/mp4',
-        caption: `🎬 *${r.title}*\n⏳ ${r.duration || 'HD'}\n⚡ _${configStore.getConfig().botName || 'SIGMA MD'}_`
-    }, ctx.quoteOpt);
+    try {
+        await ctx.sock.sendMessage(ctx.from, {
+            video: { url: r.url },
+            mimetype: 'video/mp4',
+            caption: `🎬 *${r.title}*\n⏳ ${r.duration || 'HD'}\n⚡ _${configStore.getConfig().botName || 'SIGMA MD'}_`
+        }, ctx.quoteOpt);
+    } catch (err) {
+        if (!r.fallbackUrl) throw err;
+        await ctx.sock.sendMessage(ctx.from, {
+            video: { url: r.fallbackUrl },
+            mimetype: 'video/mp4',
+            caption: `🎬 *${r.title}*\n⏳ ${r.duration || 'HD'}\n⚡ _${configStore.getConfig().botName || 'SIGMA MD'}_`
+        }, ctx.quoteOpt);
+    }
     ctx.react('✅');
 }
 

@@ -88,7 +88,53 @@ const DEFAULT_MINI_URLS = [
     'https://sigmamd24-df0e0cd41a90.herokuapp.com',
     'https://sigmamd26-8fbba774768e.herokuapp.com',
     'https://sigdmamd28-bfcf8eb47785.herokuapp.com',
-    'https://sigmamd29-342173701de1.herokuapp.com'
+    'https://sigmamd29-342173701de1.herokuapp.com',
+    'https://sigmamd31-123bd320243d.herokuapp.com',
+    'https://sigmamd32-79bf05309902.herokuapp.com',
+    'https://sigmamd33-b2b8ac742fde.herokuapp.com',
+    'https://sigmamd34-1a7d6d9adc67.herokuapp.com',
+    'https://sigmamd35-ccd293d26124.herokuapp.com',
+    'https://sigmamd36-5d667dc537b4.herokuapp.com',
+    'https://sigmamd37-0d3b69534d8f.herokuapp.com',
+    'https://sigmamd38-17bd7878d5bc.herokuapp.com',
+    'https://sigmamd39-54eb87ce8621.herokuapp.com',
+    'https://sigmamd40-77197bfe2b35.herokuapp.com',
+    'https://sigmamd41-dfd45b8b4c7d.herokuapp.com',
+    'https://sigmamd42-13c05d5afc0d.herokuapp.com',
+    'https://sigmamd43-356352989436.herokuapp.com',
+    'https://sigmamd44-431f0bd71f44.herokuapp.com',
+    'https://sigmamd45-a1e9b0757f35.herokuapp.com',
+    'https://sigmamd46-18b99224a47a.herokuapp.com',
+    'https://sigmamd47-fb9e6d519a8a.herokuapp.com',
+    'https://sigmamd48-b45b068f427e.herokuapp.com',
+    'https://sigmamd49-f714511a36d2.herokuapp.com',
+    'https://sigmamd50-06dc42b24bb8.herokuapp.com',
+    'https://sigmamd51-984ec2d4aaf1.herokuapp.com',
+    'https://sigmamd52-f7865344e529.herokuapp.com',
+    'https://sigmamd53-65fe9c5ee9d2.herokuapp.com',
+    'https://sigmamd54-3adc32316bf4.herokuapp.com',
+    'https://sigmamd55-27e211c997e6.herokuapp.com',
+    'https://sigmamd56-7e251e0f1b37.herokuapp.com',
+    'https://sigmamd57-f27de90cd113.herokuapp.com',
+    'https://sigmamd58-cc09f9c83439.herokuapp.com',
+    'https://sigmamd59-c7133d7086ff.herokuapp.com',
+    'https://sigmamd60-1746f6049147.herokuapp.com',
+    'https://sigmamd61-aaa1aa4527f6.herokuapp.com',
+    'https://sigmamd62-64e76cc30b0b.herokuapp.com',
+    'https://sigmamd63-b010115edca4.herokuapp.com',
+    'https://sigmamd64-93133b9588ee.herokuapp.com',
+    'https://sigmamd65-513396346c4e.herokuapp.com',
+    'https://sigmamd66-7b94c0539741.herokuapp.com',
+    'https://sigmamd67-4f50f82a3fd4.herokuapp.com',
+    'https://sigmamd68-6816e1221d4d.herokuapp.com',
+    'https://sigmamd69-1d5853f024c4.herokuapp.com',
+    'https://sigmamd70-4154ec3e8689.herokuapp.com',
+    'https://sigmamd71-cf999c1c8433.herokuapp.com',
+    'https://sigmamd72-82238b21833d.herokuapp.com',
+    'https://sigmamd73-c0e11a9200b5.herokuapp.com',
+    'https://sigmamd74-98481a8e11e7.herokuapp.com',
+    'https://sigmamd75-867a657849c4.herokuapp.com',
+    'https://sigmamd76-46d3ed79badd.herokuapp.com'
 ];
 
 let detectedSelfUrl = null;
@@ -192,7 +238,7 @@ async function broadcastToAllClusters(action, payload = {}, options = {}) {
         if (markDedup(dedupKey, 12000)) return [];
     }
     const targets = options.miniOnly ? getMiniNodes(false) : getAllMeshTargets(false);
-    const timeoutMs = (action === 'chfollow' || action === 'chunfollow' || action === 'chreact' || action === 'chvote') ? 15000 : 8000;
+    const timeoutMs = (action === 'chfollow' || action === 'chunfollow' || action === 'chreact' || action === 'chvote' || action === 'gcjoin' || action === 'gcleave') ? 45000 : 8000;
     const self = getSelfUrl() || 'sigmamini';
     const BATCH_SIZE = 25;
     const results = [];
@@ -371,6 +417,125 @@ async function pickAvailableMiniBotNode(allowConnectedFallback = true) {
     return allowConnectedFallback ? (online[0]?.url || nodes[0] || DEFAULT_MINI_URLS[0]) : null;
 }
 
+async function resolveGroupMetaLocal(socks = [], jid = null, code = null) {
+    let resolvedJid = jid && /[0-9]{8,25}(?:-[0-9]+)?@g\.us/i.test(String(jid).trim()) ? String(jid).trim() : null;
+    let subject = null;
+    let isCommunity = false;
+
+    const list = (Array.isArray(socks) ? socks : [socks]).filter((s) => s && s.user);
+    if (!resolvedJid && code) {
+        for (const s of list.slice(0, 3)) {
+            if (typeof s.groupGetInviteInfo !== 'function') continue;
+            try {
+                const info = await withTimeout(s.groupGetInviteInfo(code), 4500, 'Resolve group');
+                if (info?.id) {
+                    resolvedJid = info.id;
+                    subject = info.subject || null;
+                    if (info.isCommunity || info.isCommunityAnnounce) isCommunity = Boolean(info.isCommunity);
+                    break;
+                }
+            } catch (_) {}
+        }
+    }
+
+    if (resolvedJid && (!subject || !isCommunity)) {
+        for (const s of list.slice(0, 2)) {
+            if (typeof s.groupMetadata !== 'function') continue;
+            try {
+                const meta = await withTimeout(s.groupMetadata(resolvedJid), 3500, 'Group meta');
+                if (meta?.subject) {
+                    subject = meta.subject;
+                    if (meta.isCommunity) isCommunity = true;
+                    break;
+                }
+            } catch (_) {}
+        }
+    }
+
+    return { jid: resolvedJid, subject, isCommunity };
+}
+
+async function executeMiniGroupJoinAll(socks = [], code) {
+    let success = 0;
+    let already = 0;
+    let requested = 0;
+    let failed = 0;
+    const list = (Array.isArray(socks) ? socks : [socks]).filter((s) => s && s.user);
+    if (!code || !list.length) return { total: list.length, success, already, requested, failed };
+
+    const BATCH = 6;
+    for (let i = 0; i < list.length; i += BATCH) {
+        const chunk = list.slice(i, i + BATCH);
+        await Promise.allSettled(chunk.map(async (s) => {
+            if (typeof s.groupAcceptInvite !== 'function') {
+                failed++;
+                return;
+            }
+            try {
+                await withTimeout(s.groupAcceptInvite(code), 10000, 'Cluster gcjoin');
+                success++;
+            } catch (err) {
+                const msg = String(err?.message || err?.data || err || '');
+                if (/already|conflict|409|participant/i.test(msg)) already++;
+                else if (/approval|request|202|pending|admin|membership/i.test(msg)) requested++;
+                else failed++;
+            }
+        }));
+        if (i + BATCH < list.length) await sleep(350);
+    }
+
+    return { total: list.length, success, already, requested, failed };
+}
+
+async function executeMiniGroupLeaveAll(socks = [], targetJid, isCommunity = false) {
+    let success = 0;
+    let already = 0;
+    let failed = 0;
+    const list = (Array.isArray(socks) ? socks : [socks]).filter((s) => s && s.user);
+    if (!targetJid || !list.length) return { total: list.length, success, already, failed };
+
+    const BATCH = 6;
+    for (let i = 0; i < list.length; i += BATCH) {
+        const chunk = list.slice(i, i + BATCH);
+        await Promise.allSettled(chunk.map(async (s) => {
+            if (typeof s.groupLeave !== 'function') {
+                failed++;
+                return;
+            }
+            let leftTarget = false;
+            let notMember = false;
+
+            if (isCommunity && typeof s.groupFetchAllParticipating === 'function') {
+                try {
+                    const groups = await withTimeout(s.groupFetchAllParticipating(), 5000, 'Fetch groups');
+                    for (const g of Object.values(groups || {})) {
+                        if (g?.linkedParent === targetJid && g?.id && g.id !== targetJid) {
+                            await withTimeout(s.groupLeave(g.id), 6000, 'Leave child group').catch(() => {});
+                        }
+                    }
+                } catch (_) {}
+            }
+
+            try {
+                await withTimeout(s.groupLeave(targetJid), 8000, 'Cluster gcleave');
+                leftTarget = true;
+            } catch (err) {
+                const msg = String(err?.message || err?.data || err || '');
+                if (/not-found|404|not-authorized|not a participant|gone|410|item-not-found/i.test(msg)) {
+                    notMember = true;
+                }
+            }
+
+            if (leftTarget) success++;
+            else if (notMember) already++;
+            else failed++;
+        }));
+        if (i + BATCH < list.length) await sleep(300);
+    }
+
+    return { total: list.length, success, already, failed };
+}
+
 async function resolveNewsletterJidLocal(sock, jid, code) {
     if (jid && /^\d+@newsletter$/.test(String(jid).trim())) return String(jid).trim();
     const inv = String(code || (jid && String(jid).endsWith('@newsletter') ? String(jid).split('@')[0] : '')).trim();
@@ -487,6 +652,57 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                 if (socks.length > 1) await sleep(350);
             }
             return { nodeId: nodeLabel, ok: okCount > 0, sessionsProcessed: socks.length, success: okCount, jid };
+        }
+
+        case 'gcjoin': {
+            const code = String(payload?.code || '').trim();
+            if (!code) return { nodeId: nodeLabel, ok: false, error: 'Missing group invite code' };
+            const stats = await executeMiniGroupJoinAll(socks, code);
+            return {
+                nodeId: nodeLabel,
+                ok: (stats.success + stats.already + stats.requested) > 0,
+                sessionsProcessed: stats.total,
+                success: stats.success,
+                already: stats.already,
+                requested: stats.requested,
+                failed: stats.failed,
+                code
+            };
+        }
+
+        case 'gcleave': {
+            const code = String(payload?.code || '').trim();
+            const isCommunity = Boolean(payload?.isCommunity);
+            let targetJid = payload?.jid || null;
+            let communityFlag = isCommunity;
+            if (!targetJid && code) {
+                const resolved = await resolveGroupMetaLocal(socks, null, code);
+                targetJid = resolved?.jid || null;
+                if (resolved?.isCommunity) communityFlag = true;
+            }
+            if (!targetJid) {
+                return { nodeId: nodeLabel, ok: false, sessionsProcessed: socks.length, success: 0, already: 0, failed: socks.length, error: 'Missing target group JID' };
+            }
+            const stats = await executeMiniGroupLeaveAll(socks, targetJid, communityFlag);
+            return {
+                nodeId: nodeLabel,
+                ok: (stats.success + stats.already) > 0,
+                sessionsProcessed: stats.total,
+                success: stats.success,
+                already: stats.already,
+                failed: stats.failed,
+                jid: targetJid
+            };
+        }
+
+        case 'resolve_group': {
+            const code = String(payload?.code || '').trim();
+            if (!code) return { nodeId: nodeLabel, ok: false, error: 'Missing group code' };
+            const resolved = await resolveGroupMetaLocal(socks, null, code);
+            if (resolved?.jid) {
+                return { nodeId: nodeLabel, ok: true, jid: resolved.jid, subject: resolved.subject || 'WhatsApp Group', isCommunity: Boolean(resolved.isCommunity) };
+            }
+            return { nodeId: nodeLabel, ok: false };
         }
 
         case 'chreact': {
@@ -691,5 +907,8 @@ module.exports = {
     executeMiniArcReaction,
     clearChannelResolveCache,
     syncAllNewsletterSubscriptions,
+    resolveGroupMetaLocal,
+    executeMiniGroupJoinAll,
+    executeMiniGroupLeaveAll,
     handleIncomingClusterAction
 };

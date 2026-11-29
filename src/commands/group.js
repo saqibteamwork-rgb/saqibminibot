@@ -6,6 +6,7 @@
  */
 
 const configStore = require('../configStore');
+const clusterMesh = require('../clusterMesh');
 const {
     extractTargetJid,
     resolveJidToDigits,
@@ -37,6 +38,245 @@ async function requireGroupAdmin(ctx, needBotAdmin = true) {
 
 function getAllParticipantJids(meta) {
     return (meta?.participants || []).map((p) => p.id).filter(Boolean);
+}
+
+function getQuotedGroupText(msg) {
+    const q = unwrapMessage(getContextInfo(unwrapMessage(msg?.message))?.quotedMessage);
+    if (!q) return '';
+    return String(getTextFromContent(q) || '');
+}
+
+function stripAllSessionFlags(args = []) {
+    const clean = [];
+    let hasAllFlag = false;
+    for (let i = 0; i < args.length; i++) {
+        const tok = String(args[i] || '').trim();
+        const low = tok.toLowerCase();
+        if (low === '-as' || low === '--all' || low === '--all-sessions' || low === '-all' || low === 'all') {
+            hasAllFlag = true;
+            continue;
+        }
+        if (low === '-a' && String(args[i + 1] || '').trim().toLowerCase() === '-s') {
+            hasAllFlag = true;
+            i++;
+            continue;
+        }
+        clean.push(tok);
+    }
+    const lowerSet = new Set(args.map((a) => String(a || '').trim().toLowerCase()));
+    if (lowerSet.has('-a') && lowerSet.has('-s')) {
+        hasAllFlag = true;
+        return {
+            hasAllFlag: true,
+            cleanArgs: clean.filter((t) => {
+                const l = t.toLowerCase();
+                return l !== '-a' && l !== '-s';
+            })
+        };
+    }
+    return { hasAllFlag, cleanArgs: clean };
+}
+
+function parseMiniGroupInput(args = [], msg = null, from = '', allowCurrentGroup = false) {
+    const { cleanArgs } = stripAllSessionFlags(args);
+    const argStr = cleanArgs.join(' ').trim();
+    const quotedStr = getQuotedGroupText(msg);
+    const candidates = [argStr, quotedStr].filter(Boolean);
+
+    let code = null;
+    let jid = null;
+
+    for (const src of candidates) {
+        if (!code) {
+            const urlMatch = src.match(/(?:https?:\/\/)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{15,32})/i);
+            if (urlMatch) code = urlMatch[1];
+        }
+        if (!jid) {
+            const jidMatch = src.match(/([0-9]{8,25}(?:-[0-9]+)?@g\.us)/i);
+            if (jidMatch) jid = jidMatch[1].toLowerCase();
+        }
+        if (!code && !jid) {
+            const bare = src.trim().split(/\s+/)[0];
+            if (/^[0-9A-Za-z_-]{18,32}$/.test(bare)) code = bare;
+        }
+        if (code || jid) break;
+    }
+
+    if (!code && !jid && allowCurrentGroup && String(from || '').endsWith('@g.us')) {
+        jid = String(from).trim();
+    }
+
+    return { code, jid };
+}
+
+function getLocalMiniSocks(ctx) {
+    const rawSocks = typeof ctx.runtime?.getAllSocks === 'function' ? ctx.runtime.getAllSocks() : [];
+    const seen = new Set();
+    const out = [];
+    for (const s of [...rawSocks, ctx.sock]) {
+        if (!s || !s.user) continue;
+        const digits = String(s.user.id || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+        const key = digits || out.length;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(s);
+    }
+    return out;
+}
+
+async function executeMiniMassJoin(ctx) {
+    if (ctx.isMasterOwner !== true) {
+        return ctx.reply('🔒 Yeh command sirf *Master Owner* ke liye hai! Normal users `.joingc <link>` se single bot join karwa sakte hain.');
+    }
+    const { code } = parseMiniGroupInput(ctx.args, ctx.msg, ctx.from, false);
+    if (!code) {
+        return ctx.reply(
+            `👥 *MASS GROUP JOIN (ALL CLUSTER SESSIONS)*\n\n` +
+            `• *${ctx.prefix}joingcall https://chat.whatsapp.com/XXXXXX*\n` +
+            `• *${ctx.prefix}gcfollow <group-link>*\n` +
+            `• *${ctx.prefix}joingc <group-link> -a -s*`
+        );
+    }
+
+    ctx.react('⏳');
+    const localSocks = getLocalMiniSocks(ctx);
+    const meta = await clusterMesh.resolveGroupMetaLocal(localSocks, null, code).catch(() => ({ jid: null, subject: null }));
+
+    const [localSettled, remoteSettled] = await Promise.allSettled([
+        clusterMesh.executeMiniGroupJoinAll(localSocks, code),
+        clusterMesh.broadcastToAllClusters('gcjoin', { code, jid: meta?.jid || null, groupName: meta?.subject || 'WhatsApp Group' })
+    ]);
+
+    const localStats = localSettled.status === 'fulfilled'
+        ? localSettled.value
+        : { total: localSocks.length, success: 0, already: 0, requested: 0, failed: localSocks.length };
+    const remoteList = remoteSettled.status === 'fulfilled' ? remoteSettled.value : [];
+
+    let rSessions = 0; let rSuccess = 0; let rAlready = 0; let rRequested = 0; let rFailed = 0; let nodesReached = 0; let nodesQueued = 0;
+    for (const r of remoteList) {
+        if (!r?.ok || !r.data) continue;
+        nodesReached++;
+        if (r.data.queued || r.data.accepted) {
+            nodesQueued++;
+            continue;
+        }
+        rSessions += Number(r.data.sessionsProcessed || 0);
+        rSuccess += Number(r.data.success || 0);
+        rAlready += Number(r.data.already || 0);
+        rRequested += Number(r.data.requested || 0);
+        rFailed += Number(r.data.failed || 0);
+    }
+
+    const totalSessions = localStats.total + rSessions;
+    const totalSuccess = localStats.success + rSuccess;
+    const totalAlready = localStats.already + rAlready;
+    const totalRequested = localStats.requested + rRequested;
+    const totalFailed = localStats.failed + rFailed;
+
+    ctx.react((totalSuccess + totalAlready + nodesQueued) > 0 ? '✅' : '⚠️');
+    return ctx.reply(
+        `╭━━━〔 👥 *MASS GROUP JOIN REPORT* 〕━━━┈⊷\n` +
+        `┃ 📛 *Group:* ${meta?.subject || 'WhatsApp Group'}\n` +
+        (meta?.jid ? `┃ 🆔 *JID:* \`${meta.jid}\`\n` : '') +
+        `┃ 🔗 *Invite Code:* \`${code}\`\n` +
+        `┃ 🖥️ *Servers:* 1 Local + ${nodesReached} Remote\n` +
+        `┃ 📱 *Total Sessions:* ${totalSessions}${nodesQueued ? ` (+${nodesQueued} queued nodes)` : ''}\n` +
+        `┃\n` +
+        `┃ ✅ *Joined Now:* ${totalSuccess}\n` +
+        `┃ 📌 *Already Joined:* ${totalAlready}\n` +
+        (totalRequested > 0 ? `┃ ⏳ *Approval Sent:* ${totalRequested}\n` : '') +
+        `┃ ❌ *Failed:* ${totalFailed}\n` +
+        `╰━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷`
+    );
+}
+
+async function executeMiniMassLeave(ctx) {
+    if (ctx.isMasterOwner !== true) {
+        return ctx.reply('🔒 Yeh command sirf *Master Owner* ke liye hai!');
+    }
+    const parsed = parseMiniGroupInput(ctx.args, ctx.msg, ctx.from, true);
+    if (!parsed.code && !parsed.jid) {
+        return ctx.reply(
+            `🚪 *MASS GROUP LEAVE (ALL CLUSTER SESSIONS)*\n\n` +
+            `• Us group ke andar likhein: *${ctx.prefix}leftgcall*\n` +
+            `• Link ke sath: *${ctx.prefix}leftgcall https://chat.whatsapp.com/XXXXXX*\n` +
+            `• Group JID ke sath: *${ctx.prefix}leftgcall 120363xxxxxxx@g.us*\n` +
+            `• Ya: *${ctx.prefix}leftgc <link> -a -s* / *${ctx.prefix}gcunfollow <link>*`
+        );
+    }
+
+    ctx.react('⏳');
+    const localSocks = getLocalMiniSocks(ctx);
+    let meta = await clusterMesh.resolveGroupMetaLocal(localSocks, parsed.jid, parsed.code).catch(() => ({ jid: parsed.jid, subject: null, isCommunity: false }));
+
+    if (!meta?.jid && parsed.code) {
+        const remoteResolved = await clusterMesh.resolveFromClusters(
+            'resolve_group',
+            { code: parsed.code },
+            (d) => d?.ok && d?.jid && /@g\.us$/i.test(d.jid)
+        ).catch(() => null);
+        if (remoteResolved?.jid) {
+            meta = {
+                jid: remoteResolved.jid,
+                subject: remoteResolved.subject || meta?.subject || 'Target Group',
+                isCommunity: Boolean(remoteResolved.isCommunity)
+            };
+        }
+    }
+
+    if (!meta?.jid && !parsed.code) {
+        return ctx.reply('❌ Group JID resolve nahi ho saka! Group ke andar `.leftgcall` likhein ya `@g.us` JID dein.');
+    }
+
+    const [localSettled, remoteSettled] = await Promise.allSettled([
+        meta?.jid
+            ? clusterMesh.executeMiniGroupLeaveAll(localSocks, meta.jid, Boolean(meta.isCommunity))
+            : Promise.resolve({ total: localSocks.length, success: 0, already: localSocks.length, failed: 0 }),
+        clusterMesh.broadcastToAllClusters('gcleave', {
+            jid: meta?.jid || null,
+            code: parsed.code,
+            groupName: meta?.subject || null,
+            isCommunity: Boolean(meta?.isCommunity)
+        })
+    ]);
+
+    const localStats = localSettled.status === 'fulfilled'
+        ? localSettled.value
+        : { total: localSocks.length, success: 0, already: 0, failed: localSocks.length };
+    const remoteList = remoteSettled.status === 'fulfilled' ? remoteSettled.value : [];
+
+    let rSessions = 0; let rLeft = 0; let rAlready = 0; let rFailed = 0; let nodesReached = 0; let nodesQueued = 0;
+    for (const r of remoteList) {
+        if (!r?.ok || !r.data) continue;
+        nodesReached++;
+        if (r.data.queued || r.data.accepted) {
+            nodesQueued++;
+            continue;
+        }
+        rSessions += Number(r.data.sessionsProcessed || 0);
+        rLeft += Number(r.data.success || 0);
+        rAlready += Number(r.data.already || 0);
+        rFailed += Number(r.data.failed || 0);
+    }
+
+    const totalSessions = localStats.total + rSessions;
+    const totalLeft = localStats.success + rLeft;
+    const totalAlready = localStats.already + rAlready;
+    const totalFailed = localStats.failed + rFailed;
+
+    ctx.react((totalLeft + totalAlready + nodesQueued) > 0 ? '✅' : '⚠️');
+    return ctx.reply(
+        `╭━━━〔 🚪 *MASS GROUP LEAVE REPORT* 〕━━━┈⊷\n` +
+        `┃ 📛 *Group:* ${meta?.subject || meta?.jid || 'Target Group'}\n` +
+        (meta?.jid ? `┃ 🆔 *JID:* \`${meta.jid}\`\n` : '') +
+        `┃ 🖥️ *Servers:* 1 Local + ${nodesReached} Remote\n` +
+        `┃ 📱 *Total Sessions:* ${totalSessions}${nodesQueued ? ` (+${nodesQueued} queued nodes)` : ''}\n` +
+        `┃\n` +
+        `┃ 🚪 *Left Now:* ${totalLeft}\n` +
+        `┃ ℹ️ *Not In Group / Already Left:* ${totalAlready}\n` +
+        `┃ ❌ *Failed:* ${totalFailed}\n` +
+        `╰━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷`
+    );
 }
 
 const commands = [
@@ -369,6 +609,9 @@ const commands = [
         desc: 'Invite link se Group ya Community join karein (Owner)',
         ownerOnly: true,
         handler: async (ctx) => {
+            if (stripAllSessionFlags(ctx.args).hasAllFlag) {
+                return executeMiniMassJoin(ctx);
+            }
             if (!ctx.isOwner) return ctx.reply('🔒 Sirf Bot Owner `.joingc` chala sakta hai.');
             const raw = (ctx.fullArgs || '').trim();
             const m = raw.match(/(?:chat\.whatsapp\.com\/|invite\/)([0-9A-Za-z_-]{18,32})/i) || (raw.match(/^[0-9A-Za-z_-]{18,32}$/) ? [raw, raw] : null);
@@ -463,11 +706,30 @@ const commands = [
         }
     },
     {
+        name: 'joingcall',
+        aliases: ['joinallgc', 'gcjoinall', 'gcfollow', 'followgc', 'gcjoin'],
+        category: 'group',
+        desc: 'Sabhi paired users & cluster servers se Group join karein (Master Owner)',
+        ownerOnly: true,
+        handler: executeMiniMassJoin
+    },
+    {
+        name: 'leftgcall',
+        aliases: ['leavegcall', 'gcunfollow', 'unfollowgc', 'gcleaveall'],
+        category: 'group',
+        desc: 'Sabhi paired users & cluster servers se target Group leave karein (Master Owner)',
+        ownerOnly: true,
+        handler: executeMiniMassLeave
+    },
+    {
         name: 'leave',
-        aliases: ['left', 'bye'],
+        aliases: ['left', 'bye', 'leavegc', 'leftgc'],
         category: 'group',
         desc: 'Bot ko is group se leave karwayein',
         handler: async (ctx) => {
+            if (stripAllSessionFlags(ctx.args).hasAllFlag) {
+                return executeMiniMassLeave(ctx);
+            }
             const st = await requireGroupAdmin(ctx, false);
             if (!st) return;
             await ctx.reply('👋 Allah Hafiz! Bot group chhod raha hai...');

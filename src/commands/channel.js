@@ -9,6 +9,21 @@ const crypto = require('crypto');
 const configStore = require('../configStore');
 const clusterMesh = require('../clusterMesh');
 const tenantManager = require('../tenantManager');
+const pollCache = require('../pollCache');
+const miniPublicReactCooldown = new Map();
+const miniPublicVoteCooldown = new Map();
+
+function checkMiniCooldown(map, ctx, ms = 5000) {
+    const key = String(ctx?.senderDigits || ctx?.from || 'anon');
+    const now = Date.now();
+    const prev = map.get(key) || 0;
+    if (now - prev < ms) {
+        return Math.ceil((ms - (now - prev)) / 1000);
+    }
+    if (map.size > 1500) map.clear();
+    map.set(key, now);
+    return 0;
+}
 const {
     resolveChannelTarget,
     getSubscribedChannels,
@@ -139,7 +154,7 @@ function extractPollOptsFromObj(m, depth = 0) {
 }
 
 async function handleMiniChvote(ctx, fixedOpt = null) {
-    if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
+    const isMaster = hasMasterChannelAccess(ctx);
     const argsStr = (ctx.args || []).join(' ');
     const hasExplicitTargetInArgs = /(?:whatsapp\.com\/channel\/|[0-9]{10,}@newsletter)/i.test(argsStr);
     const parsed = parseMiniChannelInput(ctx.args, ctx.msg, fixedOpt || '1');
@@ -151,6 +166,13 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
             return await ctx.sock.sendMessage(ctx.from, {
                 poll: { name: pipeParts[0], values: pipeParts.slice(1, 13), selectableCount: 1 }
             });
+        }
+    }
+
+    if (!isMaster) {
+        const waitSec = checkMiniCooldown(miniPublicVoteCooldown, ctx, 5000);
+        if (waitSec > 0) {
+            return ctx.reply(`⏳ *Slow Down!* Baraye meharbani ${waitSec} second intezar karein.`);
         }
     }
 
@@ -170,11 +192,44 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
         if (cRes?.jid) jid = cRes.jid;
     }
 
+    // Cache quoted channel poll options immediately so future link-only votes (even days later) succeed
+    if (jid && serverId && qPoll?.options?.length) {
+        pollCache.registerPoll(serverId, { remoteJid: jid, serverId, name: qPoll.name, options: qPoll.options });
+    }
+
     // Quoted normal Group/DM Chat Poll voting fallback on .vote / .chvote
     if (((!jid && !code) || !serverId) && qPoll && Array.isArray(qPoll.options) && qPoll.options.length > 0) {
         const mCtx = getContextInfo(unwrapMessage(ctx.msg?.message));
         const qUnwrapped = unwrapMessage(ctx.quotedMsg);
-        const secret = qUnwrapped?.messageContextInfo?.messageSecret || ctx.quotedMsg?.messageContextInfo?.messageSecret || ctx.content?.messageContextInfo?.messageSecret;
+        let secret = pollCache.extractMessageSecretDeep(ctx.quotedMsg)
+            || pollCache.extractMessageSecretDeep(qUnwrapped)
+            || pollCache.extractMessageSecretDeep(ctx.content)
+            || qUnwrapped?.messageContextInfo?.messageSecret
+            || ctx.quotedMsg?.messageContextInfo?.messageSecret
+            || ctx.content?.messageContextInfo?.messageSecret;
+
+        if (secret && mCtx?.stanzaId) {
+            pollCache.registerPoll(mCtx.stanzaId, {
+                id: mCtx.stanzaId,
+                remoteJid: ctx.from,
+                participant: mCtx.participant,
+                name: qPoll.name,
+                options: qPoll.options,
+                secret
+            });
+        } else if (!secret && mCtx?.stanzaId) {
+            const cachedPoll = await pollCache.getPollAsync(mCtx.stanzaId, ctx.from).catch(() => null);
+            if (cachedPoll?.secret) {
+                secret = cachedPoll.secret;
+            } else {
+                const cChat = await resolveFromMiniCluster('resolve_poll', { jid: ctx.from, serverId: mCtx.stanzaId }, d => d?.ok && d?.secretBase64).catch(() => null);
+                if (cChat?.secretBase64) {
+                    secret = Buffer.from(cChat.secretBase64, 'base64');
+                    pollCache.registerPoll(mCtx.stanzaId, { id: mCtx.stanzaId, remoteJid: ctx.from, name: qPoll.name, options: qPoll.options, secret });
+                }
+            }
+        }
+
         if (secret && mCtx?.stanzaId) {
             const { proto, jidNormalizedUser } = require('@whiskeysockets/baileys');
             const { hmacSign, aesEncryptGCM } = require('@whiskeysockets/baileys/lib/Utils/crypto');
@@ -214,6 +269,10 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
                 return ctx.reply(`✅ *Poll Vote Cast!* Option: *${chosenOpt}*`);
             }
         }
+        return ctx.reply(
+            `⚠️ Is group/DM poll ki E2E secret key bot ko history sync mein nahi mili.\n` +
+            `👉 Naye poll par reply karein, ya agar *Channel Poll* hai to post forward karke \`${ctx.prefix}chvote 1\` likhein!`
+        );
     }
 
     if ((!jid && !code) || !serverId) {
@@ -231,8 +290,19 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
     let optionsList = qPoll?.options || [];
 
     if (optionsList.length === 0 && jid && /^\d+@newsletter$/.test(jid)) {
+        const cached = await pollCache.getPollAsync(serverId, jid).catch(() => null);
+        if (cached?.options?.length) optionsList = cached.options;
+    }
+    if (optionsList.length === 0 && jid && /^\d+@newsletter$/.test(jid)) {
         const cPoll = await resolveFromMiniCluster('resolve_poll', { jid, serverId, code }, d => d?.ok && Array.isArray(d.options) && d.options.length > 0);
-        if (cPoll?.options?.length) optionsList = cPoll.options;
+        if (cPoll?.options?.length) {
+            optionsList = cPoll.options;
+            pollCache.registerPoll(serverId, { remoteJid: jid, serverId, name: cPoll.name || 'Channel Poll', options: optionsList });
+        }
+    }
+    if (optionsList.length === 0 && jid && /^\d+@newsletter$/.test(jid)) {
+        const deep = await clusterMesh.fetchMiniChannelPollDeep([ctx.sock], jid, serverId).catch(() => null);
+        if (deep?.options?.length) optionsList = deep.options;
     }
 
     const letters = { a: 0, b: 1, c: 2, d: 3, e: 4 };
@@ -259,35 +329,55 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
     const optHashHex = optHash.toString('hex');
     globalThis.miniPollVotingCancelled = false;
 
-    broadcastToMiniCluster('chvote', {
-        jid,
-        code: code || null,
-        serverId: String(serverId),
-        optionIndexOrName: cleanOpt,
-        selectedOptionName,
-        optionsList,
-        optHashHex,
-        pollResolved: true,
-        channelName: chName
-    }).catch(() => {});
+    if (isMaster) {
+        broadcastToMiniCluster('chvote', {
+            jid,
+            code: code || null,
+            serverId: String(serverId),
+            optionIndexOrName: cleanOpt,
+            selectedOptionName,
+            optionsList,
+            optHashHex,
+            pollResolved: true,
+            channelName: chName
+        }).catch(() => {});
+    }
 
     if (globalThis.miniPollVotingCancelled) {
         return ctx.reply('🛑 *Poll voting process stopped!*');
     }
 
     if (jid && /^\d+@newsletter$/.test(jid) && typeof ctx.sock.query === 'function') {
-        const msgId = typeof ctx.sock.generateMessageTag === 'function' ? ctx.sock.generateMessageTag() : `${Date.now()}`;
-        await withTimeout(ctx.sock.query({
-            tag: 'message',
-            attrs: { to: jid, id: msgId, type: 'poll', server_id: String(serverId) },
-            content: [
-                { tag: 'meta', attrs: { polltype: 'vote' } },
-                { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
-            ]
-        }, 4000), 4500, 'Channel poll vote').catch(() => {});
+        const castLocalVote = async () => {
+            const msgId = typeof ctx.sock.generateMessageTag === 'function' ? ctx.sock.generateMessageTag() : `${Date.now()}`;
+            return withTimeout(ctx.sock.query({
+                tag: 'message',
+                attrs: { to: jid, id: msgId, type: 'poll', server_id: String(serverId) },
+                content: [
+                    { tag: 'meta', attrs: { polltype: 'vote' } },
+                    { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
+                ]
+            }, 4000), 4500, 'Channel poll vote');
+        };
+        try {
+            await castLocalVote();
+        } catch (_) {
+            if (typeof ctx.sock.subscribeNewsletterUpdates === 'function') {
+                await withTimeout(ctx.sock.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+            }
+            await castLocalVote().catch(() => {});
+        }
     }
 
     ctx.react('✅');
+    if (!isMaster) {
+        return ctx.reply(
+            `✅ *VOTE SENT!*\n\n` +
+            `🎯 *Channel:* ${chName}\n` +
+            `📝 *Post:* #${serverId}\n` +
+            `🗳️ *Option:* ${selectedOptionName}`
+        );
+    }
     const meshCount = getMeshCount();
     return ctx.reply(
         `✅ *VOTES SENT ACROSS ALL ${meshCount} SERVERS!*\n\n` +
@@ -548,10 +638,9 @@ const commandsHead = [
         name: 'chreact',
         aliases: ['react', 'reactch', 'channelreact', 'creact', 'rch', 'chreaction'],
         category: 'channel',
-        desc: 'All servers se Channel post par emoji react karein (.chreact / .react <post-link> ❤️)',
-        ownerOnly: true,
+        desc: 'Channel post ya chat message par emoji react karein (.chreact / .react <post-link> ❤️)',
         handler: async (ctx) => {
-            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
+            const isMaster = hasMasterChannelAccess(ctx);
             const argsStr = (ctx.args || []).join(' ');
             const hasExplicitTargetInArgs = /(?:whatsapp\.com\/channel\/|[0-9]{10,}@newsletter)/i.test(argsStr);
             const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '❤️');
@@ -593,27 +682,51 @@ const commandsHead = [
                 );
             }
 
+            if (!isMaster) {
+                const waitSec = checkMiniCooldown(miniPublicReactCooldown, ctx, 5000);
+                if (waitSec > 0) {
+                    return ctx.reply(`⏳ *Slow Down!* Baraye meharbani ${waitSec} second intezar karein.`);
+                }
+            }
+
             const emojiTokens = String(parsed.extraText || '❤️').split(/[\s,]+/).filter(Boolean);
             const emojiPool = emojiTokens.length ? emojiTokens : ['❤️'];
             const primaryEmoji = emojiPool[0];
 
             ctx.react('⏳');
-            broadcastToMiniCluster('chreact', {
-                jid,
-                code: code || null,
-                serverId: String(serverId),
-                emojiPool,
-                customEmojis: emojiPool,
-                hasCustomEmoji: true,
-                emoji: primaryEmoji,
-                channelName: chName
-            }).catch(() => {});
+            if (isMaster) {
+                broadcastToMiniCluster('chreact', {
+                    jid,
+                    code: code || null,
+                    serverId: String(serverId),
+                    emojiPool,
+                    customEmojis: emojiPool,
+                    hasCustomEmoji: true,
+                    emoji: primaryEmoji,
+                    channelName: chName
+                }).catch(() => {});
+            }
 
             if (jid && /^\d+@newsletter$/.test(jid)) {
-                await withTimeout(ctx.sock.newsletterReactMessage(jid, String(serverId), primaryEmoji), 5000, 'Channel react').catch(() => {});
+                try {
+                    await withTimeout(ctx.sock.newsletterReactMessage(jid, String(serverId), primaryEmoji), 5000, 'Channel react');
+                } catch (_) {
+                    if (typeof ctx.sock.subscribeNewsletterUpdates === 'function') {
+                        await withTimeout(ctx.sock.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+                    }
+                    await withTimeout(ctx.sock.newsletterReactMessage(jid, String(serverId), primaryEmoji), 5000, 'Channel react retry').catch(() => {});
+                }
             }
 
             ctx.react('✅');
+            if (!isMaster) {
+                return await ctx.reply(
+                    `✅ *REACTION SENT!*\n\n` +
+                    `🎯 *Channel:* ${chName}\n` +
+                    `📝 *Post:* #${serverId}\n` +
+                    `😊 *Emoji:* ${primaryEmoji}`
+                );
+            }
             const meshCount = getMeshCount();
             await ctx.reply(
                 `✅ *REACTIONS SENT ACROSS ALL ${meshCount} SERVERS!*\n\n` +
@@ -628,40 +741,35 @@ const commandsHead = [
         name: 'chvote',
         aliases: ['channelvote', 'vote'],
         category: 'channel',
-        desc: 'All servers se Channel Poll par vote karein (.chvote <post-link> 1)',
-        ownerOnly: true,
+        desc: 'Channel Poll ya Chat Poll par vote karein (.chvote <post-link> 1)',
         handler: async (ctx) => handleMiniChvote(ctx, null)
     },
     {
         name: 'vote1',
         aliases: ['v1'],
         category: 'channel',
-        desc: 'All servers se Option 1 par vote karein',
-        ownerOnly: true,
+        desc: 'Option 1 par vote karein',
         handler: async (ctx) => handleMiniChvote(ctx, '1')
     },
     {
         name: 'vote2',
         aliases: ['v2'],
         category: 'channel',
-        desc: 'All servers se Option 2 par vote karein',
-        ownerOnly: true,
+        desc: 'Option 2 par vote karein',
         handler: async (ctx) => handleMiniChvote(ctx, '2')
     },
     {
         name: 'vote3',
         aliases: ['v3'],
         category: 'channel',
-        desc: 'All servers se Option 3 par vote karein',
-        ownerOnly: true,
+        desc: 'Option 3 par vote karein',
         handler: async (ctx) => handleMiniChvote(ctx, '3')
     },
     {
         name: 'vote4',
         aliases: ['v4'],
         category: 'channel',
-        desc: 'All servers se Option 4 par vote karein',
-        ownerOnly: true,
+        desc: 'Option 4 par vote karein',
         handler: async (ctx) => handleMiniChvote(ctx, '4')
     },
     {
@@ -1196,7 +1304,9 @@ async function handleArcCommand(ctx, forcedAction = null) {
         name: 'arclocklist',
         category: 'channel',
         desc: 'ARC lock status dekhein',
+        ownerOnly: true,
         handler: async (ctx) => {
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const cfg = configStore.getConfig();
             return ctx.reply(
                 `╭━━━〔 🔒 *ARC LOCK STATUS* 〕━━━┈⊷\n` +
@@ -1293,7 +1403,9 @@ async function handleArcCommand(ctx, forcedAction = null) {
         name: 'arcpremiumlist',
         category: 'channel',
         desc: 'Tamam VIP / Premium ARC channels dekhein',
+        ownerOnly: true,
         handler: async (ctx) => {
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const arcMap = configStore.getConfig().arcChannels || {};
             const prems = Object.entries(arcMap).filter(([, c]) => c?.premium);
             if (!prems.length) return ctx.reply('ℹ️ Koi VIP / Premium ARC channel set nahi hai.');
@@ -1308,7 +1420,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Complete Channel Engine status dashboard (ARC + AFC + Forwarder)',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const cfg = configStore.getConfig();
             const arcEntries = Object.entries(cfg.arcChannels || {});
             const activeArc = arcEntries.filter(([, c]) => c && c.enabled !== false).length;
@@ -1344,7 +1456,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Channel ARC Target / Alert routing configure karein (.setarc list/del/inbox)',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const cfg = configStore.getConfig();
             const fwd = {
                 enabled: cfg.channelForwarder?.enabled !== false,
@@ -1412,7 +1524,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Channel forwarder/alert settings ON/OFF aur target set karein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const cfg = configStore.getConfig();
             const fwd = {
                 enabled: cfg.channelForwarder?.enabled !== false,
@@ -1658,7 +1770,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Messages ke neeche "View Channel" forward card ON/OFF karein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const sub = (ctx.args[0] || '').toLowerCase();
             const cfg = configStore.getConfig();
             if (!['on', 'off'].includes(sub)) {
@@ -1692,10 +1804,8 @@ async function handleArcCommand(ctx, forcedAction = null) {
             let posts = [];
             try {
                 if (typeof ctx.sock.newsletterFetchMessages === 'function') {
-                    const fetched = await withTimeout(ctx.sock.newsletterFetchMessages('jid', jid, 5), 8000, 'Fetch posts');
-                    if (Array.isArray(fetched)) {
-                        posts = fetched.map(m => String(m?.server_id || m?.key?.server_id || m?.attrs?.server_id || '')).filter(Boolean);
-                    }
+                    const fetched = await withTimeout(ctx.sock.newsletterFetchMessages(jid, 10), 8000, 'Fetch posts');
+                    posts = clusterMesh.parseMiniFetchedMessages(fetched).map((m) => m.serverId).filter(Boolean);
                 }
             } catch (_) {}
 
@@ -1777,7 +1887,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Quoted Channel Poll par random option par vote karein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const qPoll = ctx.quotedMsg ? extractPollOptsFromObj(ctx.quotedMsg) : null;
             const totalOpts = qPoll?.options?.length || 2;
             const pickIdx = Math.floor(Math.random() * totalOpts) + 1;
@@ -1791,7 +1901,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Quoted Channel Poll se apna vote hatayein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             const unwrapped = unwrapMessage(ctx.msg?.message);
             const mCtx = getContextInfo(unwrapped);
             const fnmi = mCtx?.forwardedNewsletterMessageInfo || getContextInfo(unwrapMessage(ctx.quotedMsg))?.forwardedNewsletterMessageInfo;
@@ -1860,7 +1970,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         desc: 'Active poll voting process ko stop karein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyChannelOwner(ctx);
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
             globalThis.miniPollVotingCancelled = true;
             return ctx.reply('🛑 *Poll voting process stopped!*');
         }

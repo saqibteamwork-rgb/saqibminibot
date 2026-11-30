@@ -12,6 +12,7 @@
 
 const crypto = require('crypto');
 const configStore = require('./configStore');
+const pollCache = require('./pollCache');
 const { httpClient, isSafePublicHttpUrl, sleep, withTimeout } = require('./mediaHelper');
 
 const LEGACY_LEAKED_CLUSTER_SECRET = 'saqib_cluster_secure_mesh_2026';
@@ -616,6 +617,127 @@ async function executeMiniArcReaction(sock, channelJid, serverId, conf) {
     return false;
 }
 
+function parseMiniFetchedMessages(node) {
+    const out = [];
+    if (!node || typeof node !== 'object') return out;
+    let proto = null;
+    try { proto = require('@whiskeysockets/baileys').proto; } catch (_) {}
+    const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (n.tag === 'message' && n.attrs && (n.attrs.server_id || n.attrs.id)) {
+            const entry = {
+                serverId: String(n.attrs.server_id || n.attrs.id),
+                msgId: n.attrs.id || null,
+                message: null,
+                deleted: /revoke|removed|deleted/i.test(String(n.attrs.type || n.attrs.status || '')) || n.attrs.is_deleted === 'true'
+            };
+            const kids = Array.isArray(n.content) ? n.content : [];
+            const pt = kids.find((k) => k && k.tag === 'plaintext' && k.content);
+            if (pt && proto?.Message?.decode) {
+                try {
+                    const buf = typeof pt.content === 'string' ? Buffer.from(pt.content, 'binary') : Buffer.from(pt.content);
+                    entry.message = proto.Message.decode(buf);
+                } catch (_) {}
+            }
+            out.push(entry);
+            return;
+        }
+        if (Array.isArray(n.content)) {
+            for (const c of n.content) walk(c);
+        }
+    };
+    walk(node);
+    return out;
+}
+
+async function fetchMiniChannelPollDeep(socksInput, jid, serverId) {
+    if (!jid || !/^\d+@newsletter$/.test(jid) || !serverId) return null;
+    const targetId = String(serverId);
+    const numId = Number(targetId);
+
+    const cached = await pollCache.getPollAsync(targetId, jid).catch(() => null);
+    if (cached?.options?.length) {
+        return { name: cached.name || 'Channel Poll', options: cached.options };
+    }
+
+    const sockList = (Array.isArray(socksInput) ? socksInput : (socksInput ? [socksInput] : []))
+        .filter((s) => s && typeof s.newsletterFetchMessages === 'function')
+        .slice(0, 8);
+
+    const recordBatch = (entries) => {
+        let hit = null;
+        for (const e of entries || []) {
+            if (!e?.message || e.deleted) continue;
+            const ext = pollCache.extractPollFromMessage(e.message);
+            if (ext?.options?.length) {
+                const eid = String(e.serverId || targetId);
+                pollCache.registerPoll(eid, { remoteJid: jid, serverId: eid, name: ext.name, options: ext.options });
+                if (eid === targetId) hit = { name: ext.name || 'Channel Poll', options: ext.options };
+            }
+        }
+        return hit;
+    };
+
+    const seenCursors = new Set();
+    for (const s of sockList) {
+        try {
+            const attempts = [
+                { count: 100, after: undefined, since: undefined },
+                ...(Number.isFinite(numId) && numId > 1 ? [
+                    { count: 25, after: numId + 10, since: undefined },
+                    { count: 25, after: numId + 1, since: undefined },
+                    { count: 25, after: Math.max(1, numId - 1), since: undefined }
+                ] : []),
+                { count: 100, since: Math.floor((Date.now() - 8 * 86400 * 1000) / 1000), after: undefined }
+            ];
+            let sawAny = false;
+            let lowestSeen = null;
+
+            for (const att of attempts) {
+                const node = await withTimeout(s.newsletterFetchMessages(jid, att.count, att.since, att.after), 4500, 'Fetch poll').catch(() => null);
+                const parsed = parseMiniFetchedMessages(node);
+                if (parsed.length) {
+                    sawAny = true;
+                    const hit = recordBatch(parsed);
+                    if (hit) return hit;
+                    for (const e of parsed) {
+                        const sid = Number(e.serverId);
+                        if (Number.isFinite(sid) && (lowestSeen === null || sid < lowestSeen)) lowestSeen = sid;
+                    }
+                }
+            }
+
+            if (!sawAny && typeof s.subscribeNewsletterUpdates === 'function') {
+                await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+                const retryNode = await withTimeout(s.newsletterFetchMessages(jid, 50, undefined, Number.isFinite(numId) ? numId + 5 : undefined), 4500).catch(() => null);
+                const warmHit = recordBatch(parseMiniFetchedMessages(retryNode));
+                if (warmHit) return warmHit;
+            }
+
+            let page = 0;
+            while (lowestSeen !== null && Number.isFinite(numId) && lowestSeen > numId && page < 3) {
+                page++;
+                const cursor = String(lowestSeen);
+                if (seenCursors.has(cursor)) break;
+                seenCursors.add(cursor);
+                const olderNode = await withTimeout(s.newsletterFetchMessages(jid, 100, undefined, lowestSeen), 4500).catch(() => null);
+                const older = parseMiniFetchedMessages(olderNode);
+                if (!older.length) break;
+                const hit = recordBatch(older);
+                if (hit) return hit;
+                let nextLow = lowestSeen;
+                for (const e of older) {
+                    const sid = Number(e.serverId);
+                    if (Number.isFinite(sid) && sid < nextLow) nextLow = sid;
+                }
+                if (nextLow >= lowestSeen) break;
+                lowestSeen = nextLow;
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
 async function syncAllNewsletterSubscriptions(socksInput, extraJids = []) {
     const sockList = Array.isArray(socksInput) ? socksInput : (socksInput ? [socksInput] : []);
     const active = sockList.filter((s) => s && s.user && typeof s.subscribeNewsletterUpdates === 'function');
@@ -780,6 +902,9 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                     await withTimeout(s.newsletterReactMessage(targetJid, String(serverId), chosen), 5000, 'Cluster chreact');
                     ok = true;
                 } catch (_) {
+                    if (typeof s.subscribeNewsletterUpdates === 'function') {
+                        await withTimeout(s.subscribeNewsletterUpdates(targetJid), 2500).catch(() => {});
+                    }
                     await sleep(200);
                     await withTimeout(s.newsletterReactMessage(targetJid, String(serverId), chosen), 5000, 'Cluster chreact retry')
                         .then(() => { ok = true; })
@@ -794,21 +919,39 @@ async function handleIncomingClusterAction(body, runtime = {}) {
         case 'chvote': {
             const { jid, code, serverId, optHashHex } = payload || {};
             if (!serverId || !optHashHex || !socks.length) return { nodeId: nodeLabel, ok: false };
-            const targetJid = await resolveNewsletterJidLocal(sock, jid, code);
+            let targetJid = (jid && /^\d+@newsletter$/.test(String(jid).trim())) ? String(jid).trim() : null;
+            if (!targetJid && code) {
+                for (const s of socks.slice(0, 4)) {
+                    targetJid = await resolveNewsletterJidLocal(s, null, code);
+                    if (targetJid) break;
+                }
+            }
             if (!targetJid) return { nodeId: nodeLabel, ok: false };
             const optHash = Buffer.from(String(optHashHex), 'hex');
             let votedCount = 0;
             for (const s of socks) {
                 if (typeof s.query !== 'function') continue;
-                const msgId = typeof s.generateMessageTag === 'function' ? s.generateMessageTag() : `${Date.now()}`;
-                await withTimeout(s.query({
-                    tag: 'message',
-                    attrs: { to: targetJid, id: msgId, type: 'poll', server_id: String(serverId) },
-                    content: [
-                        { tag: 'meta', attrs: { polltype: 'vote' } },
-                        { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
-                    ]
-                }, 4000), 5000, 'Cluster chvote').then(() => { votedCount++; }).catch(() => {});
+                const castVote = async () => {
+                    const msgId = typeof s.generateMessageTag === 'function' ? s.generateMessageTag() : `${Date.now()}`;
+                    return withTimeout(s.query({
+                        tag: 'message',
+                        attrs: { to: targetJid, id: msgId, type: 'poll', server_id: String(serverId) },
+                        content: [
+                            { tag: 'meta', attrs: { polltype: 'vote' } },
+                            { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
+                        ]
+                    }, 4000), 5000, 'Cluster chvote');
+                };
+                try {
+                    await castVote();
+                    votedCount++;
+                } catch (_) {
+                    if (typeof s.subscribeNewsletterUpdates === 'function') {
+                        await withTimeout(s.subscribeNewsletterUpdates(targetJid), 2500).catch(() => {});
+                    }
+                    await sleep(200);
+                    await castVote().then(() => { votedCount++; }).catch(() => {});
+                }
                 if (socks.length > 1) await sleep(350);
             }
             return { nodeId: nodeLabel, ok: votedCount > 0, votedCount, target: `${targetJid}/${serverId}` };
@@ -950,6 +1093,37 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             return { ok: false };
         }
 
+        case 'resolve_poll': {
+            const { jid, serverId, code } = payload || {};
+            if (!serverId) return { ok: false };
+            if (!code && jid && !String(jid).endsWith('@newsletter')) {
+                const foundChat = await pollCache.getPollAsync(serverId, jid).catch(() => null);
+                if (foundChat && (foundChat.options?.length || foundChat.secretBase64)) {
+                    return {
+                        ok: true,
+                        jid,
+                        name: foundChat.name || 'Poll',
+                        options: foundChat.options || [],
+                        secretBase64: foundChat.secretBase64 || null
+                    };
+                }
+                return { ok: false };
+            }
+            let targetJid = (jid && /^\d+@newsletter$/.test(String(jid).trim())) ? String(jid).trim() : null;
+            if (!targetJid && code) {
+                for (const s of socks.slice(0, 4)) {
+                    targetJid = await resolveNewsletterJidLocal(s, null, code);
+                    if (targetJid) break;
+                }
+            }
+            if (!targetJid) return { ok: false };
+            const found = await fetchMiniChannelPollDeep(socks, targetJid, serverId).catch(() => null);
+            if (found?.options?.length) {
+                return { ok: true, jid: targetJid, name: found.name || 'Channel Poll', options: found.options };
+            }
+            return { ok: false };
+        }
+
         case 'register_mini_node': {
             const added = registerMiniNode(payload?.url);
             return { nodeId: nodeLabel, ok: true, added, totalMiniNodes: getMiniNodes(true).length };
@@ -982,5 +1156,7 @@ module.exports = {
     resolveGroupMetaLocal,
     executeMiniGroupJoinAll,
     executeMiniGroupLeaveAll,
+    parseMiniFetchedMessages,
+    fetchMiniChannelPollDeep,
     handleIncomingClusterAction
 };

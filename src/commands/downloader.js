@@ -5,179 +5,14 @@
  * Uses pure JS + streaming URL payloads to stay well within Heroku 512MB RAM.
  */
 
-const crypto = require('crypto');
-const https = require('https');
 const configStore = require('../configStore');
-const { httpClient, withTtlCache, extractMedia, isSafePublicHttpUrl, formatBytes, sleep } = require('../mediaHelper');
-
-let _yts = null;
-let _ytdl = null;
-const getYts = () => (_yts || (_yts = require('yt-search')));
-const getYtdl = () => (_ytdl || (_ytdl = require('ytdl-lite')));
+const { httpClient, withTtlCache, extractMedia, isSafePublicHttpUrl, formatBytes } = require('../mediaHelper');
+const { resolveYoutubeStream, fetchMediaBufferSafe, fetchYoutubeBufferWithFallback } = require('../ytEngine');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const tlsAgent = new https.Agent({ keepAlive: true, rejectUnauthorized: false });
 
-function extractYtId(url) {
-    const patterns = [
-        /youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})/,
-        /youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/,
-        /youtu\.be\/([a-zA-Z0-9_-]{11})/,
-        /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/
-    ];
-    for (const p of patterns) {
-        const m = String(url || '').match(p);
-        if (m) return m[1];
-    }
-    return null;
-}
-
-async function savetubeDownload(url, type = 'audio') {
-    const id = extractYtId(url);
-    if (!id) return null;
-    const headers = {
-        accept: '*/*',
-        'content-type': 'application/json',
-        origin: 'https://save-tube.com',
-        referer: 'https://save-tube.com/',
-        'user-agent': UA
-    };
-    const { data: cdnRes } = await httpClient.get('https://media.savetube.vip/api/random-cdn', { headers, timeout: 7000 });
-    const cdn = cdnRes?.cdn;
-    if (!cdn) return null;
-    const { data: infoRes } = await httpClient.post(`https://${cdn}/v2/info`, { url: `https://www.youtube.com/watch?v=${id}` }, { headers, timeout: 9000 });
-    if (!infoRes?.data) return null;
-
-    const raw = Buffer.from(infoRes.data, 'base64');
-    const decipher = crypto.createDecipheriv('aes-128-cbc', Buffer.from('C5D58EF67A7584E4A29F6C35BBC4EB12', 'hex'), raw.subarray(0, 16));
-    const decrypted = JSON.parse(Buffer.concat([decipher.update(raw.subarray(16)), decipher.final()]).toString());
-
-    const isAudio = type === 'audio';
-    const { data: dl } = await httpClient.post(`https://${cdn}/download`, {
-        id,
-        downloadType: isAudio ? 'audio' : 'video',
-        quality: isAudio ? '128' : '360',
-        key: decrypted.key
-    }, { headers, timeout: 10000 });
-    if (dl?.data?.downloadUrl) {
-        return { url: dl.data.downloadUrl, title: decrypted.title || 'YouTube Media', thumb: `https://i.ytimg.com/vi/${id}/hqdefault.jpg` };
-    }
-    return null;
-}
-
-async function faizankhichiDownload(url, type = 'audio', quality = '360') {
-    const id = extractYtId(url);
-    const canonicalUrl = id ? `https://www.youtube.com/watch?v=${id}` : String(url || '').trim();
-    const isAudio = type === 'audio';
-    const endpoint = isAudio
-        ? `https://yt-dl-api.faizankhichi.me/?url=${encodeURIComponent(canonicalUrl)}&format=mp3`
-        : `https://yt-dl-api.faizankhichi.me/?url=${encodeURIComponent(canonicalUrl)}&format=mp4&quality=${quality}`;
-
-    const res = await httpClient.get(endpoint, {
-        timeout: 18000,
-        headers: { 'User-Agent': UA, Accept: 'application/json' }
-    });
-    const d = res.data;
-    if (!d?.success) throw new Error(d?.error || 'faizankhichi api failed');
-    const dlUrl = d.downloadUrl || d.directUrl;
-    if (!dlUrl) throw new Error('faizankhichi empty url');
-    const cleanTitle = (d.title && String(d.title).trim().toLowerCase() !== 'unknown')
-        ? String(d.title).trim()
-        : '';
-    return {
-        url: dlUrl,
-        fallbackUrl: (d.directUrl && d.directUrl !== dlUrl) ? d.directUrl : null,
-        title: cleanTitle,
-        thumb: d.thumbnail || ''
-    };
-}
-
-async function resolveYoutubeMedia(queryOrUrl, type = 'audio') {
-    let targetUrl = queryOrUrl;
-    let meta = { title: 'YouTube Media', duration: '', author: '', thumb: '' };
-
-    const directId = extractYtId(targetUrl);
-    if (!directId) {
-        const v = await withTtlCache(`yts1:${queryOrUrl.toLowerCase()}`, 300000, async () => {
-            const search = await getYts()(queryOrUrl);
-            if (!search?.videos?.length) throw new Error('Koi YouTube result nahi mila.');
-            return search.videos[0];
-        });
-        targetUrl = v.url;
-        meta = { title: v.title, duration: v.timestamp, author: v.author?.name || '', thumb: v.thumbnail };
-    } else {
-        targetUrl = `https://www.youtube.com/watch?v=${directId}`;
-        const vMeta = await withTtlCache(`ytsid:${directId}`, 300000, async () => {
-            return await getYts()({ videoId: directId }).catch(() => null);
-        }).catch(() => null);
-        if (vMeta?.title) {
-            meta = {
-                title: vMeta.title,
-                duration: vMeta.timestamp || '',
-                author: vMeta.author?.name || '',
-                thumb: vMeta.thumbnail || ''
-            };
-        }
-    }
-
-    return await withTtlCache(`yt:${type}:${targetUrl}`, 600000, async () => {
-        // Tier 1 (Primary): yt-dl-api.faizankhichi.me
-        try {
-            const rPrimary = await faizankhichiDownload(targetUrl, type, '360');
-            if (rPrimary?.url) {
-                return {
-                    ...meta,
-                    title: rPrimary.title || meta.title,
-                    thumb: rPrimary.thumb || meta.thumb,
-                    url: rPrimary.url,
-                    fallbackUrl: rPrimary.fallbackUrl || null
-                };
-            }
-        } catch (_) {}
-
-        // Tier 2: Race fallback tiers concurrently; fall back to SaveNow polling if needed
-        try {
-            return await Promise.any([
-                (async () => {
-                    const ytdl = getYtdl();
-                    const r = type === 'audio' ? await ytdl.ytmp3(targetUrl) : await ytdl.ytmp4(targetUrl, '360');
-                    if (!r?.url) throw new Error('no ytdl url');
-                    return { ...meta, title: r.title || meta.title, url: r.url };
-                })(),
-                (async () => {
-                    const r = await savetubeDownload(targetUrl, type);
-                    if (!r?.url) throw new Error('no savetube url');
-                    return { ...meta, title: r.title || meta.title, url: r.url, thumb: r.thumb || meta.thumb };
-                })(),
-                (async () => {
-                    const ep = `https://eliteprotech-apis.zone.id/ytdown?url=${encodeURIComponent(targetUrl)}&format=${type === 'audio' ? 'mp3' : 'mp4'}`;
-                    const res = await httpClient.get(ep, { timeout: 10000, headers: { 'User-Agent': UA } });
-                    if (!res.data?.downloadURL) throw new Error('no ep url');
-                    return { ...meta, title: res.data.title || meta.title, url: res.data.downloadURL };
-                })()
-            ]);
-        } catch (_) {}
-
-        try {
-            const fmt = type === 'audio' ? 'mp3' : '360';
-            const { data: init } = await httpClient.get('https://p.savenow.to/ajax/download.php', {
-                params: { copyright: 0, format: fmt, url: targetUrl, api: 'dfcb6d76f2f6a9894gjkege8a4ab232222' },
-                httpsAgent: tlsAgent,
-                timeout: 10000,
-                headers: { 'User-Agent': UA, Referer: 'https://savenow.to/' }
-            });
-            if (init?.progress_url) {
-                for (let i = 0; i < 8; i++) {
-                    await sleep(1200);
-                    const { data: p } = await httpClient.get(init.progress_url, { httpsAgent: tlsAgent, timeout: 8000 });
-                    if (p?.download_url) return { ...meta, title: init.info?.title || meta.title, url: p.download_url };
-                    if (p?.success === -1) break;
-                }
-            }
-        } catch (_) {}
-
-        throw new Error('YouTube download server abhi busy hai, thodi der baad try karein.');
-    });
+async function resolveYoutubeMedia(queryOrUrl, type = 'audio', opts = {}) {
+    return resolveYoutubeStream(queryOrUrl, type, '360', opts);
 }
 
 async function fetchTikWM(url) {
@@ -223,36 +58,16 @@ async function fetchSocialMedia(url) {
     }
 }
 
-async function fetchMediaBufferSafe(url, maxBytes = 25 * 1024 * 1024) {
-    if (!url) return null;
-    try {
-        const res = await httpClient.get(url, {
-            responseType: 'arraybuffer',
-            timeout: 45000,
-            maxContentLength: maxBytes,
-            headers: { 'User-Agent': UA, Accept: '*/*' }
-        });
-        const ct = String(res.headers?.['content-type'] || '').toLowerCase();
-        if (ct.includes('text/html') || ct.includes('application/json')) return null;
-        const buf = Buffer.from(res.data);
-        return buf.length > 5000 ? buf : null;
-    } catch (_) {
-        return null;
-    }
-}
-
 async function runPlay(ctx) {
     if (!ctx.fullArgs) return ctx.reply(`Usage: *${ctx.prefix}play <song name or YouTube link>*`);
     ctx.react('🎵');
-    const r = await resolveYoutubeMedia(ctx.fullArgs, 'audio');
-    if (r.thumb) {
-        ctx.sock.sendMessage(ctx.from, { image: { url: r.thumb }, caption: `🎵 *${r.title}*\n⏳ ${r.duration || 'Audio'}\n📥 Sending Audio...` }, ctx.quoteOpt).catch(() => {});
+    const initial = await resolveYoutubeMedia(ctx.fullArgs, 'audio');
+    if (initial.thumb) {
+        ctx.sock.sendMessage(ctx.from, { image: { url: initial.thumb }, caption: `🎵 *${initial.title}*\n⏳ ${initial.duration || 'Audio'}\n📥 Sending Audio...` }, ctx.quoteOpt).catch(() => {});
     }
+    const { buffer: audioBuf, resolved } = await fetchYoutubeBufferWithFallback(initial, ctx.fullArgs, 'audio', '360', 25 * 1024 * 1024);
+    const r = resolved || initial;
     const cleanBase = String(r.title || 'audio').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) || 'audio';
-    let audioBuf = await fetchMediaBufferSafe(r.url);
-    if (!audioBuf && r.fallbackUrl) {
-        audioBuf = await fetchMediaBufferSafe(r.fallbackUrl);
-    }
     if (audioBuf) {
         const isFtyp = audioBuf.length > 12 &&
             (audioBuf.slice(4, 8).toString('ascii') === 'ftyp' || audioBuf.slice(0, 3).toString('hex') === '000000');
@@ -261,8 +76,10 @@ async function runPlay(ctx) {
             mimetype: isFtyp ? 'audio/mp4' : 'audio/mpeg',
             fileName: `${cleanBase}.${isFtyp ? 'm4a' : 'mp3'}`
         }, ctx.quoteOpt);
-    } else {
+    } else if (!/innertube/i.test(r.source || '') && r.url) {
         await ctx.sock.sendMessage(ctx.from, { audio: { url: r.url }, mimetype: 'audio/mpeg', fileName: `${cleanBase}.mp3` }, ctx.quoteOpt);
+    } else {
+        throw new Error('Audio download buffer fetch failed.');
     }
     ctx.react('✅');
 }
@@ -270,20 +87,33 @@ async function runPlay(ctx) {
 async function runVideo(ctx) {
     if (!ctx.fullArgs) return ctx.reply(`Usage: *${ctx.prefix}video <video name or YouTube link>*`);
     ctx.react('🎬');
-    const r = await resolveYoutubeMedia(ctx.fullArgs, 'video');
-    try {
+    const initial = await resolveYoutubeMedia(ctx.fullArgs, 'video');
+    const caption = `🎬 *${initial.title}*\n⏳ ${initial.duration || 'HD'}\n⚡ _${configStore.getConfig().botName || 'SIGMA MD'}_`;
+    const { buffer: videoBuf, resolved } = await fetchYoutubeBufferWithFallback(initial, ctx.fullArgs, 'video', '360', 32 * 1024 * 1024);
+    const r = resolved || initial;
+    if (videoBuf) {
         await ctx.sock.sendMessage(ctx.from, {
-            video: { url: r.url },
+            video: videoBuf,
             mimetype: 'video/mp4',
-            caption: `🎬 *${r.title}*\n⏳ ${r.duration || 'HD'}\n⚡ _${configStore.getConfig().botName || 'SIGMA MD'}_`
+            caption
         }, ctx.quoteOpt);
-    } catch (err) {
-        if (!r.fallbackUrl) throw err;
-        await ctx.sock.sendMessage(ctx.from, {
-            video: { url: r.fallbackUrl },
-            mimetype: 'video/mp4',
-            caption: `🎬 *${r.title}*\n⏳ ${r.duration || 'HD'}\n⚡ _${configStore.getConfig().botName || 'SIGMA MD'}_`
-        }, ctx.quoteOpt);
+    } else if (!/innertube/i.test(r.source || '') && r.url) {
+        try {
+            await ctx.sock.sendMessage(ctx.from, {
+                video: { url: r.url },
+                mimetype: 'video/mp4',
+                caption
+            }, ctx.quoteOpt);
+        } catch (err) {
+            if (!r.fallbackUrl) throw err;
+            await ctx.sock.sendMessage(ctx.from, {
+                video: { url: r.fallbackUrl },
+                mimetype: 'video/mp4',
+                caption
+            }, ctx.quoteOpt);
+        }
+    } else {
+        throw new Error('Video download buffer fetch failed.');
     }
     ctx.react('✅');
 }

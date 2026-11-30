@@ -190,32 +190,15 @@ async function fetchYoutubeAudioIfAvailable(query) {
     if (!hasSystemFfmpeg()) {
         throw new Error('Song ko Sticker Sound mein badalne ke liye host par `ffmpeg` zaroori hai. Built-in presets (e.g. `.ssound sigma`, `.ssound boom`) ya apni Voice Note use karein!');
     }
-    const yts = require('yt-search');
-    const ytdl = require('ytdl-lite');
-    let targetUrl = query;
-    if (!/(youtube\.com|youtu\.be)/i.test(targetUrl)) {
-        const search = await withTimeout(yts(query), 10000, 'YouTube search');
-        if (!search?.videos?.length) throw new Error('Koi YouTube song nahi mila.');
-        targetUrl = search.videos[0].url;
+    const { resolveYoutubeStream, fetchYoutubeBufferWithFallback } = require('../ytEngine');
+    const resolved = await withTimeout(resolveYoutubeStream(query, 'audio'), 20000, 'YouTube search/resolve');
+    const fetched = await fetchYoutubeBufferWithFallback(resolved, query, 'audio', '360', 15 * 1024 * 1024);
+    const buf = fetched?.buffer;
+    if (!buf || buf.length <= 1000) {
+        throw new Error('Audio stream URL extract nahi ho saka.');
     }
-    try {
-        const idMatch = String(targetUrl).match(/(?:youtube\.com\/(?:[^/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?/\s]{11})/i);
-        const canonicalUrl = idMatch ? `https://www.youtube.com/watch?v=${idMatch[1]}` : targetUrl;
-        const apiRes = await httpClient.get(`https://yt-dl-api.faizankhichi.me/?url=${encodeURIComponent(canonicalUrl)}&format=mp3`, { timeout: 15000 });
-        const dlUrl = apiRes.data?.success ? (apiRes.data.downloadUrl || apiRes.data.directUrl) : null;
-        if (dlUrl) {
-            const mediaRes = await httpClient.get(dlUrl, { responseType: 'arraybuffer', timeout: 20000, maxContentLength: 15 * 1024 * 1024 });
-            const buf = Buffer.from(mediaRes.data);
-            if (buf.length > 1000) {
-                const isFtyp = buf.length > 12 && (buf.slice(4, 8).toString('ascii') === 'ftyp' || buf.slice(0, 3).toString('hex') === '000000');
-                return await transcodeToOpusIfPossible(buf, isFtyp ? 'audio/mp4' : 'audio/mpeg');
-            }
-        }
-    } catch (_) {}
-    const r = await withTimeout(ytdl.ytmp3(targetUrl), 15000, 'YouTube audio');
-    if (!r?.url) throw new Error('Audio stream URL extract nahi ho saka.');
-    const res = await httpClient.get(r.url, { responseType: 'arraybuffer', timeout: 20000, maxContentLength: 15 * 1024 * 1024 });
-    return await transcodeToOpusIfPossible(Buffer.from(res.data), 'audio/mpeg');
+    const isFtyp = buf.length > 12 && (buf.slice(4, 8).toString('ascii') === 'ftyp' || buf.slice(0, 3).toString('hex') === '000000');
+    return await transcodeToOpusIfPossible(buf, isFtyp ? 'audio/mp4' : 'audio/mpeg');
 }
 
 const commands = [

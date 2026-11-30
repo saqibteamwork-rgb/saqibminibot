@@ -374,6 +374,8 @@ async function initMongo() {
 }
 
 configStore.setMongoGetter(initMongo);
+const pollCache = require('./src/pollCache');
+pollCache.setMongoGetter(initMongo);
 
 function filterLeanSessionFiles(authDir, filenames, statsMap = new Map()) {
     const sortNewest = (arr) => arr.sort((a, b) => (statsMap.get(b)?.mtimeMs || 0) - (statsMap.get(a)?.mtimeMs || 0));
@@ -1377,8 +1379,19 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             } catch (_) {}
         });
 
+        sock.ev.on('messaging-history.set', ({ messages }) => {
+            if (!Array.isArray(messages) || messages.length === 0) return;
+            for (const histMsg of messages) {
+                try { pollCache.savePollFromMessage(histMsg); } catch (_) {}
+            }
+        });
+
         sock.ev.on('messages.upsert', ({ messages, type }) => {
-            if (type !== 'notify' || !Array.isArray(messages) || messages.length === 0) return;
+            if (!Array.isArray(messages) || messages.length === 0) return;
+            for (const msg of messages) {
+                try { pollCache.savePollFromMessage(msg); } catch (_) {}
+            }
+            if (type !== 'notify') return;
             for (const msg of messages) {
                 void handleIncomingForSession(session, msg);
             }

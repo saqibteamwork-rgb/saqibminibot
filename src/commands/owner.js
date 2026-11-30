@@ -294,7 +294,7 @@ const commands = [
         desc: 'User ko bot commands se ban karein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyNonOwner(ctx);
+            if (!isPlatformMaster(ctx)) return denyNonOwner(ctx);
             const target = await resolveDigitsFromArgsOrQuote(ctx);
             if (!target?.digits) return ctx.reply(`Usage: *${ctx.prefix}ban @user*`);
             const ok = configStore.banUser(target.digits);
@@ -308,7 +308,7 @@ const commands = [
         desc: 'Banned user ko unban karein',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyNonOwner(ctx);
+            if (!isPlatformMaster(ctx)) return denyNonOwner(ctx);
             const target = await resolveDigitsFromArgsOrQuote(ctx);
             if (!target?.digits) return ctx.reply(`Usage: *${ctx.prefix}unban 923001234567*`);
             const ok = configStore.unbanUser(target.digits);
@@ -322,7 +322,7 @@ const commands = [
         desc: 'Bot-banned users ki list',
         ownerOnly: true,
         handler: async (ctx) => {
-            if (!ctx.isOwner) return denyNonOwner(ctx);
+            if (!isPlatformMaster(ctx)) return denyNonOwner(ctx);
             const banned = configStore.getConfig().banned;
             if (!banned.length) return ctx.reply('✅ Koi user ban nahi hai.');
             await ctx.reply(`⛔ *BANNED USERS (${banned.length}):*\n` + banned.map((d, i) => `${i + 1}. +${d}`).join('\n'));

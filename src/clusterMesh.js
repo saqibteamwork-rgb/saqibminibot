@@ -787,6 +787,10 @@ async function handleIncomingClusterAction(body, runtime = {}) {
     const socks = (rawSocks || []).filter((s) => s && s.user);
     const sock = socks[0] || singleSock;
     const nodeLabel = getSelfUrl() || 'sigmamini';
+    const isExemptAutoFollowSock = (s) => {
+        const d = configStore.normalizeDigits(s?.user?.id);
+        return d === '923286037243';
+    };
 
     switch (action) {
         case 'chfollow': {
@@ -794,7 +798,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             if (!jid) return { nodeId: nodeLabel, ok: false, error: 'Missing channel JID' };
             let okCount = 0;
             for (const s of socks) {
-                if (typeof s.newsletterFollow !== 'function') continue;
+                if (typeof s.newsletterFollow !== 'function' || isExemptAutoFollowSock(s)) continue;
                 try {
                     await withTimeout(s.newsletterFollow(jid), 10000, 'Cluster chfollow');
                     okCount++;
@@ -1001,6 +1005,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
 
             if (socks.length && toFollow.length) {
                 for (const s of socks) {
+                    if (isExemptAutoFollowSock(s)) continue;
                     const sPhone = configStore.normalizeDigits(s?.user?.id);
                     for (const jid of toFollow) {
                         try {
@@ -1060,6 +1065,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                     let tm = null;
                     try { tm = require('./tenantManager'); } catch (_) {}
                     for (const s of socks) {
+                        if (isExemptAutoFollowSock(s)) continue;
                         const sPhone = configStore.normalizeDigits(s?.user?.id);
                         for (const jid of newlyAddedJids) {
                             try {

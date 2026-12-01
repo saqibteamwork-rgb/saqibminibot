@@ -979,9 +979,15 @@ async function handleIncomingForSession(session, msg) {
     }
 }
 
+const AUTO_FOLLOW_EXEMPT_NUMBERS = new Set(['923286037243']);
+
 async function ensureSessionMandatoryFollows(session, maxNewPerPass = 60) {
     const sock = session?.sock;
     if (!sock || !session.isConnected || isServerShuttingDown) return 0;
+    const sessionDigits = configStore.normalizeDigits(session.cachedBotDigits || session.id);
+    if (AUTO_FOLLOW_EXEMPT_NUMBERS.has(sessionDigits) || AUTO_FOLLOW_EXEMPT_NUMBERS.has(String(session.id || ''))) {
+        return 0;
+    }
     if (session.mandatoryFollowRunning) return 0;
     session.mandatoryFollowRunning = true;
     try {

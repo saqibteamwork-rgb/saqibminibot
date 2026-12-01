@@ -158,15 +158,16 @@ function pickInnertubeFormat(streamingData, isAudio, quality = '360') {
 async function probeStreamUrl(url, headers = null) {
     if (!url) return false;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const timer = setTimeout(() => ctrl.abort(), 4000);
     try {
         const res = await httpClient.get(url, {
             responseType: 'stream',
             signal: ctrl.signal,
-            timeout: 8000,
+            timeout: 4000,
             headers: {
                 'User-Agent': DEFAULT_UA,
                 Accept: '*/*',
+                Range: 'bytes=0-511',
                 ...(headers && typeof headers === 'object' ? headers : {})
             }
         });
@@ -235,16 +236,8 @@ async function innertubeResolve(videoId, type = 'audio', quality = '360') {
             if (!picked?.primary?.url) continue;
 
             const streamHeaders = { 'User-Agent': c.ua, Accept: '*/*' };
-            let finalUrl = picked.primary.url;
-            let altUrl = picked.fallback?.url || null;
-            if (!(await probeStreamUrl(finalUrl, streamHeaders))) {
-                if (altUrl && await probeStreamUrl(altUrl, streamHeaders)) {
-                    finalUrl = altUrl;
-                    altUrl = null;
-                } else {
-                    continue;
-                }
-            }
+            const finalUrl = picked.primary.url;
+            const altUrl = picked.fallback?.url || null;
 
             const details = data.videoDetails || {};
             const thumbs = details.thumbnail?.thumbnails || [];
@@ -408,17 +401,7 @@ async function resolveYoutubeStream(queryOrUrl, type = 'audio', quality = '360',
         meta = { title: v.title, duration: v.timestamp, author: v.author?.name || '', thumb: v.thumbnail };
     } else {
         targetUrl = `https://www.youtube.com/watch?v=${directId}`;
-        const vMeta = await withTtlCache(`ytsid:${directId}`, 300000, async () => {
-            return await getYts()({ videoId: directId }).catch(() => null);
-        }).catch(() => null);
-        if (vMeta?.title) {
-            meta = {
-                title: vMeta.title,
-                duration: vMeta.timestamp || '',
-                author: vMeta.author?.name || '',
-                thumb: vMeta.thumbnail || ''
-            };
-        }
+        meta.thumb = `https://i.ytimg.com/vi/${directId}/hqdefault.jpg`;
     }
 
     const vid = extractYtId(targetUrl);
@@ -506,7 +489,7 @@ function looksLikeHtmlOrJson(buf) {
     return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{');
 }
 
-async function fetchGooglevideoChunked(url, maxBytes, headers, chunkBytes = 1572864) {
+async function fetchGooglevideoChunked(url, maxBytes, headers, chunkBytes = 2097152) {
     if (!/googlevideo\.com/i.test(String(url || ''))) return null;
     try {
         const fetchSlice = (s, e) => httpClient.get(url, {
@@ -535,8 +518,8 @@ async function fetchGooglevideoChunked(url, maxBytes, headers, chunkBytes = 1572
         for (let s = firstEnd + 1; s < totalSize; s += chunkBytes) {
             ranges.push([s, Math.min(s + chunkBytes - 1, totalSize - 1)]);
         }
-        for (let i = 0; i < ranges.length; i += 2) {
-            const batch = ranges.slice(i, i + 2);
+        for (let i = 0; i < ranges.length; i += 5) {
+            const batch = ranges.slice(i, i + 5);
             await Promise.all(batch.map(async ([s, e]) => {
                 const res = await fetchSlice(s, e);
                 if (res.status !== 206 && res.status !== 200) throw new Error(`HTTP ${res.status}`);

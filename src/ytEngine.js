@@ -135,7 +135,13 @@ function pickInnertubeFormat(streamingData, isAudio, quality = '360') {
         const audioStreams = adaptive.filter((f) => /^audio\//i.test(f.mimeType || ''));
         const mp4Audio = audioStreams
             .filter((f) => /audio\/mp4/i.test(f.mimeType || ''))
-            .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+            .sort((a, b) => {
+                // Prefer ~128-160kbps (itag 140) for fast WhatsApp download & upload
+                const aIdeal = (a.bitrate || 0) <= 170000 ? 1 : 0;
+                const bIdeal = (b.bitrate || 0) <= 170000 ? 1 : 0;
+                if (aIdeal !== bIdeal) return bIdeal - aIdeal;
+                return (b.bitrate || 0) - (a.bitrate || 0);
+            });
         const otherAudio = audioStreams
             .filter((f) => !/audio\/mp4/i.test(f.mimeType || ''))
             .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
@@ -489,15 +495,17 @@ function looksLikeHtmlOrJson(buf) {
     return head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('{');
 }
 
-async function fetchGooglevideoChunked(url, maxBytes, headers, chunkBytes = 2097152) {
+async function fetchGooglevideoChunked(url, maxBytes, headers, chunkBytes = 524288) {
     if (!/googlevideo\.com/i.test(String(url || ''))) return null;
     try {
         const fetchSlice = (s, e) => httpClient.get(url, {
             responseType: 'arraybuffer',
-            timeout: 18000,
+            timeout: 15000,
             headers: { ...headers, Range: `bytes=${s}-${e}` }
         });
-        const first = await fetchSlice(0, chunkBytes - 1);
+        // Fetch small 256KB head slice first so remaining slices start in parallel immediately
+        const headBytes = Math.min(262144, chunkBytes);
+        const first = await fetchSlice(0, headBytes - 1);
         const ct = String(first.headers?.['content-type'] || '').toLowerCase();
         if (ct.includes('text/html') || ct.includes('application/json')) return null;
 
@@ -518,8 +526,8 @@ async function fetchGooglevideoChunked(url, maxBytes, headers, chunkBytes = 2097
         for (let s = firstEnd + 1; s < totalSize; s += chunkBytes) {
             ranges.push([s, Math.min(s + chunkBytes - 1, totalSize - 1)]);
         }
-        for (let i = 0; i < ranges.length; i += 5) {
-            const batch = ranges.slice(i, i + 5);
+        for (let i = 0; i < ranges.length; i += 8) {
+            const batch = ranges.slice(i, i + 8);
             await Promise.all(batch.map(async ([s, e]) => {
                 const res = await fetchSlice(s, e);
                 if (res.status !== 206 && res.status !== 200) throw new Error(`HTTP ${res.status}`);

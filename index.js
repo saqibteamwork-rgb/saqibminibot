@@ -1100,7 +1100,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
         await fs.ensureDir(session.authDir);
 
         const { state, saveCreds, clearLocks } = await useLeanFileAuthState(session.authDir);
-        const boundedSignalCache = new BoundedSignalCache(75, 75000);
+        const boundedSignalCache = new BoundedSignalCache(300, 180000);
         session.signalKeyCache = boundedSignalCache;
         session.clearAuthLocks = clearLocks;
 
@@ -1126,14 +1126,13 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,
-            fireInitQueries: false,
-            enableRecentMessageCache: false,
             keepAliveIntervalMs: 25000,
             connectTimeoutMs: 25000,
             defaultQueryTimeoutMs: 20000,
             emitOwnEvents: true,
             retryRequestDelayMs: 600,
             maxMsgRetryCount: 4,
+            transactionOpts: { maxCommitRetries: 5, delayBetweenTriesMs: 1500 },
             msgRetryCounterCache: sharedRetryCache,
             userDevicesCache: sharedUserDevicesCache,
             placeholderResendCache: sharedPlaceholderCache,
@@ -1296,7 +1295,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                 // 3. Code 401 LoggedOut: retry up to 3 times + cloud backup check before cleanup
                 if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
                     session.consecutive401Count = (session.consecutive401Count || 0) + 1;
-                    if (!session.hasTriedCloudRecovery && MONGODB_URI) {
+                    if (!session.isFreshPairing && !session.hasTriedCloudRecovery && MONGODB_URI) {
                         session.hasTriedCloudRecovery = true;
                         await restoreAllSessionsFromCloud().catch(() => {});
                     }
@@ -1325,7 +1324,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                     session.consecutive401Count = 0;
                     session.consecutive403Count = 0;
                     session.consecutive405Count = 0;
-                    const waitMs = (statusCode === DisconnectReason.restartRequired || statusCode === 515) ? 600 : (statusCode === 428 ? 1500 : 4000);
+                    const waitMs = (statusCode === DisconnectReason.restartRequired || statusCode === 515) ? 1500 : (statusCode === 428 ? 1500 : 4000);
                     session.reconnectTimer = setTimeout(() => {
                         session.reconnectTimer = null;
                         if (!isServerShuttingDown && !session.isConnected) initSession(session.id).catch(() => {});

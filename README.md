@@ -3,7 +3,7 @@
 Ultra-lightweight, crash-proof WhatsApp MD Bot (**Baileys v7 + 145 Commands**) designed specifically for Heroku Free & Eco dynos (stays well below 512 MB RAM).
 
 ## 🚀 Key Features:
-1. **Low Memory Footprint:** ~65–99 MB RAM (no heavy native `sharp`/`ffmpeg` bloat; runs cleanly with `--max-old-space-size=160`).
+1. **Low Memory Footprint:** ~65–99 MB RAM (no heavy native `sharp`/`ffmpeg` bloat; runs cleanly with `--max-old-space-size=160`)....
 2. **24/7 Zero-Sleep Keepalive:** Har 25 second baad public `/health` endpoint ko self-ping bhejta hai.
 3. **Web Pairing Code:** Browser UI se number daal kar instant 8-digit pairing code lein (`/pair?number=...`).
 4. **Cloud Persistent Login + 401 Shield:** Lean MongoDB Atlas backup & auto-restore + transient disconnect/401 protection.

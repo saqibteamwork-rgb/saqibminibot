@@ -28,6 +28,7 @@ const {
     DEFAULT_CONNECTION_CONFIG,
     DisconnectReason,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
     Browsers,
     jidNormalizedUser,
@@ -149,8 +150,83 @@ let isServerShuttingDown = false;
 let startupRestoreInProgress = true;
 let lateCloudRestoreStarted = false;
 
-let cachedBaileysVersion = Array.isArray(DEFAULT_CONNECTION_CONFIG?.version) ? DEFAULT_CONNECTION_CONFIG.version : [2, 3000, 1043857760];
-let versionRefreshStarted = false;
+const WA_VERSION_FALLBACK = [2, 3000, 1056633114];
+const WA_VERSION_TTL_MS = 30 * 60 * 1000;
+const WA_VERSION_MIN_REFRESH_GAP_MS = 15000;
+let cachedBaileysVersion = WA_VERSION_FALLBACK;
+let cachedBaileysVersionAt = 0;
+let lastWaVersionInvalidationAt = 0;
+let waVersionInFlight = null;
+
+function isValidWaTuple(v) {
+    return Array.isArray(v) && v.length === 3 && Number(v[0]) === 2 && Number(v[1]) >= 2000 && Number(v[2]) >= 1000000000;
+}
+
+function invalidateWaVersionCache() {
+    const now = Date.now();
+    if (now - lastWaVersionInvalidationAt < WA_VERSION_MIN_REFRESH_GAP_MS) return;
+    lastWaVersionInvalidationAt = now;
+    cachedBaileysVersionAt = 0;
+}
+
+async function fetchLiveWaVersionFromAllSources() {
+    const candidates = [WA_VERSION_FALLBACK];
+    const [waWebRes, wppRes, baileysRes] = await Promise.allSettled([
+        typeof fetchLatestWaWebVersion === 'function'
+            ? Promise.race([
+                fetchLatestWaWebVersion({
+                    headers: {
+                        'sec-fetch-site': 'none',
+                        'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+                    }
+                }),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))
+            ])
+            : Promise.resolve(null),
+        httpClient.get('https://raw.githubusercontent.com/wppconnect-team/wa-version/main/versions.json', { timeout: 5000 })
+            .then(r => r?.data?.currentVersion || null),
+        Promise.race([
+            fetchLatestBaileysVersion(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))
+        ])
+    ]);
+
+    if (waWebRes.status === 'fulfilled' && waWebRes.value?.isLatest && isValidWaTuple(waWebRes.value.version)) {
+        candidates.push(waWebRes.value.version.map(Number));
+    }
+    if (wppRes.status === 'fulfilled' && typeof wppRes.value === 'string') {
+        const m = wppRes.value.match(/^(\d+)\.(\d+)\.(\d+)/);
+        if (m) {
+            const parsed = [Number(m[1]), Number(m[2]), Number(m[3])];
+            if (isValidWaTuple(parsed)) candidates.push(parsed);
+        }
+    }
+    if (baileysRes.status === 'fulfilled' && baileysRes.value?.isLatest && isValidWaTuple(baileysRes.value.version)) {
+        candidates.push(baileysRes.value.version.map(Number));
+    }
+
+    candidates.sort((a, b) => (b[1] - a[1]) || (b[2] - a[2]));
+    return candidates[0] || WA_VERSION_FALLBACK;
+}
+
+async function getLatestWaVersion(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && cachedBaileysVersion && (now - cachedBaileysVersionAt) < WA_VERSION_TTL_MS && cachedBaileysVersionAt > 0) {
+        return cachedBaileysVersion;
+    }
+    if (waVersionInFlight) return waVersionInFlight;
+    waVersionInFlight = fetchLiveWaVersionFromAllSources()
+        .then((ver) => {
+            cachedBaileysVersion = ver;
+            cachedBaileysVersionAt = Date.now();
+            return ver;
+        })
+        .catch(() => cachedBaileysVersion || WA_VERSION_FALLBACK)
+        .finally(() => {
+            waVersionInFlight = null;
+        });
+    return waVersionInFlight;
+}
 
 let mongoClient = null;
 let mongoDb = null;
@@ -990,6 +1066,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             reconnectTimer: null,
             consecutive401Count: 0,
             consecutive403Count: 0,
+            consecutive405Count: 0,
             hasTriedCloudRecovery: false,
             currentPairingCode: null,
             cachedBotPn: null,
@@ -1010,6 +1087,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             session.isFreshPairing = true;
             session.consecutive401Count = 0;
             session.consecutive403Count = 0;
+            session.consecutive405Count = 0;
         }
     }
 
@@ -1032,19 +1110,12 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             scheduleSessionBackup(session);
         };
 
-        if (!versionRefreshStarted) {
-            versionRefreshStarted = true;
-            fetchLatestBaileysVersion()
-                .then((fetched) => {
-                    if (Array.isArray(fetched?.version)) cachedBaileysVersion = fetched.version;
-                })
-                .catch(() => {});
-        }
+        const liveVersion = await getLatestWaVersion();
 
-        console.log(`🚀 [Baileys] Booting session "${session.id}" (WA v${cachedBaileysVersion.join('.')})...`);
+        console.log(`🚀 [Baileys] Booting session "${session.id}" (WA v${liveVersion.join('.')})...`);
 
         const sock = makeWASocket({
-            version: cachedBaileysVersion,
+            version: liveVersion,
             auth: {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, silentLogger, boundedSignalCache)
@@ -1240,9 +1311,20 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                     }
                     console.log(`🔴 [LoggedOut ${session.id}] Session revoked. Cleaning up...`);
                     await destroySessionCompletely(session.id);
+                } else if (statusCode === 405) {
+                    session.consecutive405Count = (session.consecutive405Count || 0) + 1;
+                    invalidateWaVersionCache();
+                    getLatestWaVersion().catch(() => {});
+                    const waitMs = Math.min(45000, 3000 * Math.pow(2, Math.min(session.consecutive405Count - 1, 4)));
+                    console.warn(`⚠️ [405 Version Mismatch ${session.id}] Refreshing live WA version & retrying in ${waitMs / 1000}s...`);
+                    session.reconnectTimer = setTimeout(() => {
+                        session.reconnectTimer = null;
+                        if (!isServerShuttingDown && !session.isConnected) initSession(session.id).catch(() => {});
+                    }, waitMs);
                 } else {
                     session.consecutive401Count = 0;
                     session.consecutive403Count = 0;
+                    session.consecutive405Count = 0;
                     const waitMs = (statusCode === DisconnectReason.restartRequired || statusCode === 515) ? 600 : (statusCode === 428 ? 1500 : 4000);
                     session.reconnectTimer = setTimeout(() => {
                         session.reconnectTimer = null;
@@ -1254,6 +1336,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                 session.isConnecting = false;
                 session.consecutive401Count = 0;
                 session.consecutive403Count = 0;
+                session.consecutive405Count = 0;
                 session.hasTriedCloudRecovery = false;
                 session.currentPairingCode = null;
 

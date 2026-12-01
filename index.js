@@ -1049,7 +1049,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
 
     let session = sessions.get(cleanKey);
     if (session?.isConnecting) {
-        if (Date.now() - session.connectStartedAt < 45000) {
+        if (!isFreshPairing && Date.now() - session.connectStartedAt < 45000) {
             return session.currentPairingCode;
         }
         session.isConnecting = false;
@@ -1482,8 +1482,23 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
 
         if (pairingNumber && !sock.authState.creds.registered) {
             const clean = pairingNumber.replace(/[^0-9]/g, '');
-            await sleep(500);
-            const code = await sock.requestPairingCode(clean);
+            const waitStart = Date.now();
+            while (!sock.ws?.isOpen && Date.now() - waitStart < 3500) {
+                await sleep(250);
+            }
+            let code = null;
+            let lastPairErr = null;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    if (attempt > 1) await sleep(700);
+                    code = await sock.requestPairingCode(clean);
+                    if (code) break;
+                } catch (pairErr) {
+                    lastPairErr = pairErr;
+                    console.warn(`⚠️ [Pairing attempt ${attempt}/3 ${clean}]:`, pairErr?.message || pairErr);
+                }
+            }
+            if (!code) throw lastPairErr || new Error('Could not obtain pairing code from WhatsApp');
             session.currentPairingCode = code?.match(/.{1,4}/g)?.join('-') || code;
             console.log(`🔑 [Pairing Code ${clean}] => ${session.currentPairingCode}`);
             session.isConnecting = false;
@@ -1536,9 +1551,9 @@ async function pingPublicKeepAlive(forceHeartbeat = false) {
         const activeSessions = getConnectedCount();
         const acceptingPairs = isAcceptingNewPairs();
         const stateChanged = activeSessions !== lastHeartbeatActiveCount || acceptingPairs !== lastHeartbeatAccepting;
-        const portalDue = now - lastPortalHeartbeatAt >= 5 * 60 * 1000;
+        const portalDue = now - lastPortalHeartbeatAt >= 20 * 60 * 1000;
 
-        // Send Portal heartbeat only on state change (min 15s cooldown) or every 5 minutes (saves >85% Vercel CPU across 100 dynos)
+        // Send Portal heartbeat only on state change (min 15s cooldown) or every 20 minutes (cuts Vercel Fluid CPU by 75%+)
         if ((forceHeartbeat && now - lastPortalHeartbeatAt >= 15000) || (stateChanged && now - lastPortalHeartbeatAt >= 15000) || portalDue) {
             lastPortalHeartbeatAt = now;
             lastHeartbeatActiveCount = activeSessions;
@@ -1646,6 +1661,15 @@ async function handleLateSelfUrlDetected(detectedUrl) {
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+app.use((req, res, next) => {
+    if (/^\/(health|ping|pair|code|api\/pair)/i.test(req.path)) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        if (req.method === 'OPTIONS') return res.status(204).end();
+    }
+    next();
+});
 app.use((req, _res, next) => {
     const fwdHost = req.headers['x-forwarded-host'] || req.headers.host;
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
@@ -1735,9 +1759,10 @@ app.post('/internal/pair-tenant', async (req, res) => {
         if (existing?.isConnected && !force) {
             return res.status(409).json({ success: false, error: `Number +${cleanNumber} already connected.` });
         }
-        if (pairLocks.get(cleanNumber)) {
+        if (pairLocks.get(cleanNumber) || (existing?.isConnecting && !force && Date.now() - (existing.connectStartedAt || 0) < 12000)) {
             return res.status(429).json({ success: false, error: 'Pairing already in progress.' });
         }
+        if (existing) existing.isConnecting = false;
 
         pairLocks.set(cleanNumber, true);
         try {
@@ -1938,12 +1963,13 @@ app.get(['/pair', '/code', '/api/pair'], async (req, res) => {
             error: `Worker full (${getConnectedCount()}/${tenantManager.MAX_SESSIONS} active). Try next worker server.`
         });
     }
-    if (pairLocks.get(cleanNumber) || (existing?.isConnecting && !force)) {
+    if (pairLocks.get(cleanNumber) || (existing?.isConnecting && !force && Date.now() - (existing.connectStartedAt || 0) < 12000)) {
         return res.status(429).json({
             success: false,
             error: 'Pairing attempt already in progress. Retry in a few seconds.'
         });
     }
+    if (existing) existing.isConnecting = false;
 
     pairLocks.set(cleanNumber, true);
     try {

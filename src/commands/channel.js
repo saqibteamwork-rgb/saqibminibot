@@ -12,6 +12,52 @@ const tenantManager = require('../tenantManager');
 const pollCache = require('../pollCache');
 const miniPublicReactCooldown = new Map();
 const miniPublicVoteCooldown = new Map();
+const processedMiniCmdIds = new Set();
+
+function markMiniCmdHandled(msg, kind) {
+    const id = msg?.key?.id;
+    if (!id) return false;
+    const key = `${kind}:${id}`;
+    if (processedMiniCmdIds.has(key)) return true;
+    if (processedMiniCmdIds.size >= 1500) {
+        processedMiniCmdIds.delete(processedMiniCmdIds.values().next().value);
+    }
+    processedMiniCmdIds.add(key);
+    return false;
+}
+
+function getLocalOpenSocks(ctx) {
+    const extra = typeof ctx?.runtime?.getAllSocks === 'function' ? ctx.runtime.getAllSocks() : [];
+    const seen = new Set();
+    const out = [];
+    for (const s of [ctx?.sock, ...(Array.isArray(extra) ? extra : [])]) {
+        if (!s || !s.user) continue;
+        const digits = configStore.normalizeDigits(s.user.id) || String(out.length);
+        if (seen.has(digits)) continue;
+        seen.add(digits);
+        out.push(s);
+    }
+    return out.length ? out : (ctx?.sock ? [ctx.sock] : []);
+}
+
+function extractMiniEmojis(rawText = '') {
+    const clean = String(rawText || '').trim();
+    if (!clean) return [];
+    const tokens = clean.split(/[\s,]+/).filter(Boolean);
+    const out = [];
+    for (const tok of tokens) {
+        try {
+            const seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+            const parts = [...seg.segment(tok)].map(s => s.segment).filter(g => /(\p{Extended_Pictographic}|[\u2000-\u3300])/u.test(g));
+            if (parts.length > 0) {
+                out.push(...parts);
+                continue;
+            }
+        } catch (_) {}
+        if (/(\p{Extended_Pictographic}|[\u2000-\u3300])/u.test(tok)) out.push(tok);
+    }
+    return out;
+}
 
 function checkMiniCooldown(map, ctx, ms = 5000) {
     const key = String(ctx?.senderDigits || ctx?.from || 'anon');
@@ -169,7 +215,9 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
         }
     }
 
-    if (!isMaster) {
+    if (markMiniCmdHandled(ctx.msg, 'chvote')) return;
+
+    if (!isMaster && !ctx.isOwner) {
         const waitSec = checkMiniCooldown(miniPublicVoteCooldown, ctx, 5000);
         if (waitSec > 0) {
             return ctx.reply(`⏳ *Slow Down!* Baraye meharbani ${waitSec} second intezar karein.`);
@@ -246,27 +294,37 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
             }
             const optHash = crypto.createHash('sha256').update(String(chosenOpt), 'utf8').digest();
             const pollCreatorJid = mCtx.participant ? jidNormalizedUser(mCtx.participant) : jidNormalizedUser(ctx.from);
-            const voterJid = ctx.sock?.user?.id ? jidNormalizedUser(ctx.sock.user.id) : null;
-            if (voterJid) {
-                const encKeyBuf = Buffer.isBuffer(secret) ? secret : Buffer.from(secret);
-                const sign = Buffer.concat([Buffer.from(mCtx.stanzaId), Buffer.from(pollCreatorJid), Buffer.from(voterJid), Buffer.from('Poll Vote'), new Uint8Array([1])]);
-                const decKey = hmacSign(sign, hmacSign(encKeyBuf, new Uint8Array(32), 'sha256'), 'sha256');
-                const encIv = crypto.randomBytes(12);
-                const encPayload = aesEncryptGCM(proto.Message.PollVoteMessage.encode({ selectedOptions: [optHash] }).finish(), decKey, encIv, Buffer.from(mCtx.stanzaId + '\u0000' + voterJid));
-                await ctx.sock.relayMessage(ctx.from, {
-                    pollUpdateMessage: {
-                        pollCreationMessageKey: {
-                            remoteJid: ctx.from,
-                            fromMe: false,
-                            id: mCtx.stanzaId,
-                            ...(ctx.isGroup ? { participant: pollCreatorJid } : {})
-                        },
-                        vote: { encPayload, encIv },
-                        senderTimestampMs: Date.now()
-                    }
-                }, { additionalNodes: [{ tag: 'meta', attrs: { polltype: 'vote' } }] });
+            const encKeyBuf = Buffer.isBuffer(secret) ? secret : Buffer.from(secret);
+            const localSocks = getLocalOpenSocks(ctx);
+            let votedCount = 0;
+            for (let i = 0; i < localSocks.length; i++) {
+                const s = localSocks[i];
+                const voterJid = s?.user?.id ? jidNormalizedUser(s.user.id) : null;
+                if (!voterJid) continue;
+                try {
+                    const sign = Buffer.concat([Buffer.from(mCtx.stanzaId), Buffer.from(pollCreatorJid), Buffer.from(voterJid), Buffer.from('Poll Vote'), new Uint8Array([1])]);
+                    const decKey = hmacSign(sign, hmacSign(encKeyBuf, new Uint8Array(32), 'sha256'), 'sha256');
+                    const encIv = crypto.randomBytes(12);
+                    const encPayload = aesEncryptGCM(proto.Message.PollVoteMessage.encode({ selectedOptions: [optHash] }).finish(), decKey, encIv, Buffer.from(mCtx.stanzaId + '\u0000' + voterJid));
+                    await s.relayMessage(ctx.from, {
+                        pollUpdateMessage: {
+                            pollCreationMessageKey: {
+                                remoteJid: ctx.from,
+                                fromMe: false,
+                                id: mCtx.stanzaId,
+                                ...(ctx.isGroup ? { participant: pollCreatorJid } : {})
+                            },
+                            vote: { encPayload, encIv },
+                            senderTimestampMs: Date.now()
+                        }
+                    }, { additionalNodes: [{ tag: 'meta', attrs: { polltype: 'vote' } }] });
+                    votedCount++;
+                } catch (_) {}
+                if (i < localSocks.length - 1) await sleep(150);
+            }
+            if (votedCount > 0) {
                 ctx.react('✅');
-                return ctx.reply(`✅ *Poll Vote Cast!* Option: *${chosenOpt}*`);
+                return ctx.reply(`✅ *Poll Vote Cast (${votedCount}/${localSocks.length} Bots)!* Option: *${chosenOpt}*`);
             }
         }
         return ctx.reply(
@@ -329,61 +387,63 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
     const optHashHex = optHash.toString('hex');
     globalThis.miniPollVotingCancelled = false;
 
-    if (isMaster) {
-        broadcastToMiniCluster('chvote', {
-            jid,
-            code: code || null,
-            serverId: String(serverId),
-            optionIndexOrName: cleanOpt,
-            selectedOptionName,
-            optionsList,
-            optHashHex,
-            pollResolved: true,
-            channelName: chName
-        }).catch(() => {});
-    }
+    // Dispatch across ALL cluster servers (Main + Mini Mesh) for BOTH Owner and Public callers
+    const clusterVotePromise = broadcastToMiniCluster('chvote', {
+        jid,
+        code: code || null,
+        serverId: String(serverId),
+        optionIndexOrName: cleanOpt,
+        selectedOptionName,
+        optionsList,
+        optHashHex,
+        pollResolved: true,
+        channelName: chName
+    }).catch(() => []);
 
     if (globalThis.miniPollVotingCancelled) {
         return ctx.reply('🛑 *Poll voting process stopped!*');
     }
 
-    if (jid && /^\d+@newsletter$/.test(jid) && typeof ctx.sock.query === 'function') {
-        const castLocalVote = async () => {
-            const msgId = typeof ctx.sock.generateMessageTag === 'function' ? ctx.sock.generateMessageTag() : `${Date.now()}`;
-            return withTimeout(ctx.sock.query({
-                tag: 'message',
-                attrs: { to: jid, id: msgId, type: 'poll', server_id: String(serverId) },
-                content: [
-                    { tag: 'meta', attrs: { polltype: 'vote' } },
-                    { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
-                ]
-            }, 4000), 4500, 'Channel poll vote');
-        };
-        try {
-            await castLocalVote();
-        } catch (_) {
-            if (typeof ctx.sock.subscribeNewsletterUpdates === 'function') {
-                await withTimeout(ctx.sock.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+    // Cast authentic poll vote from ALL connected local paired bots on this server
+    const localSocks = getLocalOpenSocks(ctx);
+    let localVoted = 0;
+    if (jid && /^\d+@newsletter$/.test(jid)) {
+        for (let i = 0; i < localSocks.length; i++) {
+            const s = localSocks[i];
+            if (!s || typeof s.query !== 'function') continue;
+            const castLocalVote = async () => {
+                const msgId = typeof s.generateMessageTag === 'function' ? s.generateMessageTag() : `${Date.now()}_${i}`;
+                return withTimeout(s.query({
+                    tag: 'message',
+                    attrs: { to: jid, id: msgId, type: 'poll', server_id: String(serverId) },
+                    content: [
+                        { tag: 'meta', attrs: { polltype: 'vote' } },
+                        { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
+                    ]
+                }, 4000), 4500, 'Channel poll vote');
+            };
+            try {
+                await castLocalVote();
+                localVoted++;
+            } catch (_) {
+                if (typeof s.subscribeNewsletterUpdates === 'function') {
+                    await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+                }
+                await castLocalVote().then(() => { localVoted++; }).catch(() => {});
             }
-            await castLocalVote().catch(() => {});
+            if (i < localSocks.length - 1) await sleep(180);
         }
     }
 
+    await withTimeout(clusterVotePromise, 8000).catch(() => []);
     ctx.react('✅');
-    if (!isMaster) {
-        return ctx.reply(
-            `✅ *VOTE SENT!*\n\n` +
-            `🎯 *Channel:* ${chName}\n` +
-            `📝 *Post:* #${serverId}\n` +
-            `🗳️ *Option:* ${selectedOptionName}`
-        );
-    }
     const meshCount = getMeshCount();
     return ctx.reply(
         `✅ *VOTES SENT ACROSS ALL ${meshCount} SERVERS!*\n\n` +
         `🎯 *Channel:* ${chName}\n` +
         `📝 *Post:* #${serverId}\n` +
         `🗳️ *Option:* ${selectedOptionName}\n` +
+        `🤖 *Local Paired Bots:* ${localVoted}/${localSocks.length}\n` +
         `🖥️ *Cluster:* All ${meshCount} Servers (Main + Mini Mesh)`
     );
 }
@@ -643,19 +703,22 @@ const commandsHead = [
             const isMaster = hasMasterChannelAccess(ctx);
             const argsStr = (ctx.args || []).join(' ');
             const hasExplicitTargetInArgs = /(?:whatsapp\.com\/channel\/|[0-9]{10,}@newsletter)/i.test(argsStr);
-            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '❤️');
+            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '');
             const lookupToken = parsed.code
                 ? `https://whatsapp.com/channel/${parsed.code}${parsed.postId ? '/' + parsed.postId : ''}`
                 : (parsed.jid || ctx.args[0] || '');
             const info = await resolveChannelTarget(ctx.sock, lookupToken, hasExplicitTargetInArgs ? null : ctx.msg).catch(() => null);
             let jid = info?.jid || parsed.jid;
-            let code = info?.inviteCode || parsed.code;
+            const code = info?.inviteCode || parsed.code;
             const serverId = parsed.postId || info?.postId;
-            const chName = info?.name || parsed.name;
+            let chName = info?.name || parsed.name;
 
             if (!jid && code) {
                 const cRes = await resolveFromMiniCluster('resolve_channel', { code }, d => d?.jid && /^\d+@newsletter$/.test(d.jid));
-                if (cRes?.jid) jid = cRes.jid;
+                if (cRes?.jid) {
+                    jid = cRes.jid;
+                    if (cRes.name && chName === 'WhatsApp Channel') chName = cRes.name;
+                }
             }
             if ((!jid && !code) || !serverId) {
                 // Support `.react 🔥` when replying to a normal (non-channel) chat message
@@ -668,7 +731,7 @@ const commandsHead = [
                             id: mCtx.stanzaId,
                             ...(ctx.isGroup && mCtx.participant ? { participant: mCtx.participant } : {})
                         };
-                        const emojiToken = String(parsed.extraText || ctx.args[0] || '❤️').split(/[\s,]+/)[0] || '❤️';
+                        const emojiToken = extractMiniEmojis(parsed.extraText)[0] || String(parsed.extraText || ctx.args[0] || '❤️').split(/[\s,]+/)[0] || '❤️';
                         await ctx.sock.sendMessage(ctx.from, { react: { text: emojiToken, key: targetKey } }).catch(() => {});
                         return;
                     }
@@ -682,57 +745,76 @@ const commandsHead = [
                 );
             }
 
-            if (!isMaster) {
+            if (code && (!jid || !/^\d+@newsletter$/.test(jid))) {
+                return ctx.reply(
+                    `❌ Channel invite link resolve nahi ho saka (WhatsApp temporary rate-limit).\n\n` +
+                    `⚡ *Instant Solution:* Is channel ki post ko chat/group mein *Forward* karein aur reply mein *${ctx.prefix}react ❤️* likhein!`
+                );
+            }
+
+            if (markMiniCmdHandled(ctx.msg, 'chreact')) return;
+
+            if (!isMaster && !ctx.isOwner) {
                 const waitSec = checkMiniCooldown(miniPublicReactCooldown, ctx, 5000);
                 if (waitSec > 0) {
                     return ctx.reply(`⏳ *Slow Down!* Baraye meharbani ${waitSec} second intezar karein.`);
                 }
             }
 
-            const emojiTokens = String(parsed.extraText || '❤️').split(/[\s,]+/).filter(Boolean);
-            const emojiPool = emojiTokens.length ? emojiTokens : ['❤️'];
+            const extractedEmojis = extractMiniEmojis(parsed.extraText);
+            const fallbackWord = parsed.extraText ? String(parsed.extraText).split(/[\s,]+/).filter(Boolean) : [];
+            const arcEmojis = configStore.getConfig()?.arcChannels?.[jid]?.emojis;
+            const emojiPool = extractedEmojis.length
+                ? extractedEmojis
+                : (fallbackWord.length ? fallbackWord : (Array.isArray(arcEmojis) && arcEmojis.length ? arcEmojis : ['❤️', '🔥', '👍', '😍', '👏']));
             const primaryEmoji = emojiPool[0];
 
             ctx.react('⏳');
-            if (isMaster) {
-                broadcastToMiniCluster('chreact', {
-                    jid,
-                    code: code || null,
-                    serverId: String(serverId),
-                    emojiPool,
-                    customEmojis: emojiPool,
-                    hasCustomEmoji: true,
-                    emoji: primaryEmoji,
-                    channelName: chName
-                }).catch(() => {});
-            }
 
+            // Broadcast reaction boost across ALL Main Bot + Mini Bot cluster servers for ALL users (Master + Public!)
+            const clusterReactPromise = broadcastToMiniCluster('chreact', {
+                jid,
+                code: code || null,
+                serverId: String(serverId),
+                emojiPool,
+                customEmojis: emojiPool,
+                hasCustomEmoji: true,
+                emoji: primaryEmoji,
+                channelName: chName
+            }).catch(() => []);
+
+            // React from ALL local paired bot sessions hosted on this Mini Bot server
+            const localSocks = getLocalOpenSocks(ctx);
+            let localReacted = 0;
             if (jid && /^\d+@newsletter$/.test(jid)) {
-                try {
-                    await withTimeout(ctx.sock.newsletterReactMessage(jid, String(serverId), primaryEmoji), 5000, 'Channel react');
-                } catch (_) {
-                    if (typeof ctx.sock.subscribeNewsletterUpdates === 'function') {
-                        await withTimeout(ctx.sock.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+                for (let i = 0; i < localSocks.length; i++) {
+                    const s = localSocks[i];
+                    if (!s || typeof s.newsletterReactMessage !== 'function') continue;
+                    const chosen = emojiPool[i % emojiPool.length];
+                    try {
+                        await withTimeout(s.newsletterReactMessage(jid, String(serverId), chosen), 5000, 'Channel react');
+                        localReacted++;
+                    } catch (_) {
+                        if (typeof s.subscribeNewsletterUpdates === 'function') {
+                            await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+                        }
+                        await withTimeout(s.newsletterReactMessage(jid, String(serverId), chosen), 5000, 'Channel react retry')
+                            .then(() => { localReacted++; })
+                            .catch(() => {});
                     }
-                    await withTimeout(ctx.sock.newsletterReactMessage(jid, String(serverId), primaryEmoji), 5000, 'Channel react retry').catch(() => {});
+                    if (i < localSocks.length - 1) await sleep(180);
                 }
             }
 
+            await withTimeout(clusterReactPromise, 8000).catch(() => []);
             ctx.react('✅');
-            if (!isMaster) {
-                return await ctx.reply(
-                    `✅ *REACTION SENT!*\n\n` +
-                    `🎯 *Channel:* ${chName}\n` +
-                    `📝 *Post:* #${serverId}\n` +
-                    `😊 *Emoji:* ${primaryEmoji}`
-                );
-            }
             const meshCount = getMeshCount();
             await ctx.reply(
                 `✅ *REACTIONS SENT ACROSS ALL ${meshCount} SERVERS!*\n\n` +
                 `🎯 *Channel:* ${chName}\n` +
                 `📝 *Post:* #${serverId}\n` +
                 `😊 *Emoji:* ${emojiPool.join(' ')}\n` +
+                `🤖 *Local Paired Bots:* ${localReacted}/${localSocks.length}\n` +
                 `🖥️ *Cluster:* All ${meshCount} Servers (Main + Mini Mesh)`
             );
         }

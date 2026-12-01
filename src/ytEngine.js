@@ -307,6 +307,35 @@ async function faizankhichiResolve(canonicalUrl, type = 'audio', quality = '360'
     };
 }
 
+async function januxytResolve(canonicalUrl, type = 'audio') {
+    const isAudio = type === 'audio' || type === 'mp3';
+    const endpoints = isAudio ? ['ytaudio', 'ytmp3'] : ['ytvideo', 'ytmp4'];
+    for (const ep of endpoints) {
+        try {
+            const { data } = await httpClient.get(
+                `https://januxyt.vercel.app/api/${ep}?url=${encodeURIComponent(canonicalUrl)}`,
+                { timeout: 18000, headers: { 'User-Agent': DEFAULT_UA, Accept: 'application/json' } }
+            );
+            const dlUrl = data?.download || data?.url;
+            if (data?.ok && dlUrl && /^https?:\/\//i.test(dlUrl)) {
+                const cleanTitle = (data.title && String(data.title).trim().toLowerCase() !== 'unknown')
+                    ? String(data.title).trim()
+                    : '';
+                return {
+                    source: `januxyt-${ep}`,
+                    url: dlUrl,
+                    fallbackUrl: null,
+                    title: cleanTitle,
+                    author: data.author || '',
+                    duration: data.duration ? formatDurationSeconds(data.duration) : '',
+                    thumb: data.thumbnail || ''
+                };
+            }
+        } catch (_) {}
+    }
+    return null;
+}
+
 async function savetubeResolve(url, type = 'audio') {
     const id = extractYtId(url);
     if (!id) return null;
@@ -426,6 +455,7 @@ async function resolveYoutubeStream(queryOrUrl, type = 'audio', quality = '360',
                 : await ytdl.ytmp4(targetUrl, quality);
             return r?.url ? { source: 'ytdl-lite', title: r.title || '', url: r.url } : null;
         } },
+        { name: 'januxyt', preProbed: false, fn: () => januxytResolve(targetUrl, type) },
         { name: 'faizankhichi', preProbed: false, fn: () => faizankhichiResolve(targetUrl, type, quality) },
         { name: 'ab-downloader', preProbed: false, fn: () => tiooResolve(targetUrl, type) },
         { name: 'savetube', preProbed: false, fn: () => savetubeResolve(targetUrl, type) },
@@ -584,6 +614,7 @@ module.exports = {
     innertubeResolve,
     tiooResolve,
     faizankhichiResolve,
+    januxytResolve,
     savetubeResolve,
     savenowResolve,
     resolveYoutubeStream,

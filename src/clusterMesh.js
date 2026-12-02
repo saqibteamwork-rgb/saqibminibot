@@ -1061,21 +1061,6 @@ async function handleIncomingClusterAction(body, runtime = {}) {
 
             configStore.updateConfig({ arcChannels: arcMap });
             if (socks.length) {
-                if (newlyAddedJids.length) {
-                    let tm = null;
-                    try { tm = require('./tenantManager'); } catch (_) {}
-                    for (const s of socks) {
-                        if (isExemptAutoFollowSock(s)) continue;
-                        const sPhone = configStore.normalizeDigits(s?.user?.id);
-                        for (const jid of newlyAddedJids) {
-                            try {
-                                await withTimeout(s.newsletterFollow?.(jid), 8000, 'Sync ARC Follow').catch(() => {});
-                                if (tm && sPhone) tm.markFollowedAfcJid(sPhone, jid);
-                            } catch (_) {}
-                            await sleep(300);
-                        }
-                    }
-                }
                 await syncAllNewsletterSubscriptions(socks, newlyAddedJids).catch(() => {});
             }
             return { nodeId: nodeLabel, synced: true, count: Object.keys(arcMap).length };

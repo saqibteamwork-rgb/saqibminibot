@@ -1033,11 +1033,7 @@ async function ensureSessionMandatoryFollows(session, maxNewPerPass = 60) {
     session.mandatoryFollowRunning = true;
     try {
         await tenantManager.syncPlatformControls().catch(() => {});
-        const sessionCfg = tenantManager.resolveSessionEffectiveConfig(session.id);
         const requiredChannels = tenantManager.getPlatformMandatoryFollowList();
-        if (sessionCfg.newsletterJid && !requiredChannels.some((c) => c.jid === sessionCfg.newsletterJid)) {
-            requiredChannels.push({ jid: sessionCfg.newsletterJid, name: sessionCfg.botName });
-        }
         const alreadyFollowed = tenantManager.getFollowedAfcSet(session.id);
         const pendingChannels = requiredChannels
             .filter((c) => c?.jid && !alreadyFollowed.has(c.jid))
@@ -1047,7 +1043,10 @@ async function ensureSessionMandatoryFollows(session, maxNewPerPass = 60) {
         for (const ch of pendingChannels) {
             if (!session.isConnected || isServerShuttingDown) break;
             try {
-                await sock?.newsletterFollow?.(ch.jid);
+                await Promise.race([
+                    sock?.newsletterFollow?.(ch.jid),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 10000))
+                ]);
                 tenantManager.markFollowedAfcJid(session.id, ch.jid);
                 await sock?.subscribeNewsletterUpdates?.(ch.jid).catch(() => {});
                 newlyFollowed++;

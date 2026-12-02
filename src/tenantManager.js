@@ -575,7 +575,10 @@ function markJoinedAjgCode(phone, code) {
 function getPlatformMandatoryChannels() {
     const cfg = configStore.getConfig();
     const map = new Map();
-    for (const ch of [...(cfg.autoFollowChannels || []), ...(platformControls.mandatoryAfc || [])]) {
+    const sourceList = (Array.isArray(platformControls.mandatoryAfc) && platformControls.mandatoryAfc.length > 0)
+        ? platformControls.mandatoryAfc
+        : (cfg.autoFollowChannels || []);
+    for (const ch of sourceList) {
         if (ch?.jid && /^\d+@newsletter$/.test(ch.jid)) {
             map.set(ch.jid, ch);
         }
@@ -584,22 +587,11 @@ function getPlatformMandatoryChannels() {
 }
 
 /**
- * Returns ALL mandatory follow channels for bots:
- * Master Owner .afc list (Mr SAQIB, Rose Tech, etc.) + all enabled .arc channels
- * so every bot on the server follows & reacts reliably across every owner channel.
+ * Returns ONLY configured Auto-Follow (.afc) channels.
+ * Never mixes .arc (Auto-React) channels into Auto-Follow.
  */
 function getPlatformMandatoryFollowList() {
-    const map = new Map();
-    for (const ch of getPlatformMandatoryChannels()) {
-        map.set(ch.jid, ch);
-    }
-    for (const [k, conf] of Object.entries(getPlatformMandatoryArcMap())) {
-        const jid = conf?.jid || k;
-        if (conf?.enabled !== false && /^\d+@newsletter$/.test(jid) && !map.has(jid)) {
-            map.set(jid, { jid, name: conf.name || 'WhatsApp Channel', link: conf.link || '', code: conf.invite || '' });
-        }
-    }
-    return Array.from(map.values());
+    return getPlatformMandatoryChannels();
 }
 
 function getPlatformMandatoryGroups() {

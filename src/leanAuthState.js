@@ -23,35 +23,52 @@ async function useLeanFileAuthState(folder) {
 
     const withFileLock = async (filePath, fn) => {
         const prev = activeLocks.get(filePath) || Promise.resolve();
-        let releaseCurrent;
-        const current = prev.catch(() => {}).then(async () => {
+        let current;
+        current = prev.catch(() => {}).then(async () => {
             try {
                 return await fn();
             } finally {
-                if (activeLocks.get(filePath) === releaseCurrent) {
+                if (activeLocks.get(filePath) === current) {
                     activeLocks.delete(filePath);
                 }
             }
         });
-        releaseCurrent = current;
         activeLocks.set(filePath, current);
         return current;
     };
 
     const writeData = (data, file) => {
-        const filePath = path.join(folder, fixFileName(file));
+        const safeName = fixFileName(file);
+        const filePath = path.join(folder, safeName);
+        const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+        const payload = JSON.stringify(data, BufferJSON.replacer);
         return withFileLock(filePath, async () => {
-            await fsp.writeFile(filePath, JSON.stringify(data, BufferJSON.replacer));
+            await fsp.writeFile(tmpPath, payload, 'utf8');
+            await fsp.rename(tmpPath, filePath);
+            if (safeName === 'creds.json' && data?.registered && data?.me?.id) {
+                await fsp.writeFile(`${filePath}.bak`, payload, 'utf8').catch(() => {});
+            }
         });
     };
 
     const readData = (file) => {
-        const filePath = path.join(folder, fixFileName(file));
+        const safeName = fixFileName(file);
+        const filePath = path.join(folder, safeName);
         return withFileLock(filePath, async () => {
             try {
                 const data = await fsp.readFile(filePath, { encoding: 'utf8' });
                 return JSON.parse(data, BufferJSON.reviver);
             } catch (_) {
+                if (safeName === 'creds.json') {
+                    try {
+                        const bak = await fsp.readFile(`${filePath}.bak`, { encoding: 'utf8' });
+                        const parsed = JSON.parse(bak, BufferJSON.reviver);
+                        if (parsed?.me?.id) {
+                            await fsp.writeFile(filePath, bak, 'utf8').catch(() => {});
+                            return parsed;
+                        }
+                    } catch (_) {}
+                }
                 return null;
             }
         });
@@ -97,7 +114,9 @@ async function useLeanFileAuthState(folder) {
             }
         },
         saveCreds: () => writeData(creds, 'creds.json'),
-        clearLocks: () => activeLocks.clear()
+        clearLocks: () => {
+            // Do not wipe active in-flight write locks; locks auto-delete when their promise settles
+        }
     };
 }
 

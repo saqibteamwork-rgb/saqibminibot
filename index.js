@@ -602,6 +602,47 @@ async function backupAllValidSessionsToMongo(forceWait = false) {
     return okCount;
 }
 
+async function restoreSingleSessionFromCloud(sessionKey) {
+    try {
+        if (!MONGODB_URI || !sessionKey) return false;
+        const db = await initMongo();
+        if (!db) return false;
+
+        const cleanKey = configStore.normalizeDigits(sessionKey) || String(sessionKey || '').trim();
+        const doc = await db.collection('mini_bot_auth').findOne({
+            $or: [
+                { _id: getSessionDocId(cleanKey) },
+                { sessionKey: cleanKey }
+            ]
+        });
+        if (!doc?.data) return false;
+
+        let buffer;
+        if (Buffer.isBuffer(doc.data)) buffer = doc.data;
+        else if (doc.data?.buffer) buffer = Buffer.from(doc.data.buffer);
+        else buffer = Buffer.from(doc.data, 'base64');
+
+        const rawMapBuf = await gunzipAsync(buffer);
+        const filesMap = JSON.parse(rawMapBuf.toString('utf8'));
+        if (!filesMap['creds.json'] || !isRegisteredCredsJson(filesMap['creds.json'])) return false;
+
+        if (doc.tenantMeta && typeof doc.tenantMeta === 'object') {
+            tenantManager.registerSessionMeta(cleanKey, doc.tenantMeta);
+        }
+        const sDir = path.join(SESSIONS_ROOT, cleanKey);
+        await fs.ensureDir(sDir);
+        for (const [filename, content] of Object.entries(filesMap)) {
+            const safeName = path.basename(filename);
+            await fs.writeFile(path.join(sDir, safeName), String(content), 'utf8');
+        }
+        console.log(`🛡️ [Cloud Recovery] Restored snapshot for ${cleanKey} from MongoDB.`);
+        return true;
+    } catch (e) {
+        resetMongoOnError(e);
+        return false;
+    }
+}
+
 async function restoreAllSessionsFromCloud() {
     try {
         if (!tenantManager.hasConfirmedWorkerIdentity()) {
@@ -1132,7 +1173,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,
-            keepAliveIntervalMs: 25000,
+            keepAliveIntervalMs: 10000,
             connectTimeoutMs: 25000,
             defaultQueryTimeoutMs: 20000,
             emitOwnEvents: true,
@@ -1303,7 +1344,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                     session.consecutive401Count = (session.consecutive401Count || 0) + 1;
                     if (!session.isFreshPairing && !session.hasTriedCloudRecovery && MONGODB_URI) {
                         session.hasTriedCloudRecovery = true;
-                        await restoreAllSessionsFromCloud().catch(() => {});
+                        await restoreSingleSessionFromCloud(session.id).catch(() => false);
                     }
                     if ((session.consecutive401Count <= 3 || isOwnerSession) && fs.existsSync(path.join(session.authDir, 'creds.json'))) {
                         const backoffMs = isOwnerSession ? 30000 : session.consecutive401Count * 8000;
@@ -1515,6 +1556,14 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
     } catch (err) {
         session.isConnecting = false;
         console.error(`❌ [Init Error ${cleanKey}]:`, err.message);
+        if (!isFreshPairing && !isServerShuttingDown && !session.reconnectTimer && fs.existsSync(path.join(session.authDir, 'creds.json'))) {
+            session.reconnectTimer = setTimeout(() => {
+                session.reconnectTimer = null;
+                if (!isServerShuttingDown && !session.isConnected) {
+                    initSession(session.id, null, { isFreshPairing: false }).catch(() => {});
+                }
+            }, 8000);
+        }
         throw err;
     }
 }
@@ -1598,6 +1647,40 @@ setInterval(() => {
     gcTickCount++;
     if (typeof global.gc === 'function' && (gcTickCount % 2 === 0 || getMemoryUsageMb() >= 240)) {
         global.gc();
+    }
+    if (isServerShuttingDown || startupRestoreInProgress) return;
+    let revivedCount = 0;
+    for (const s of sessions.values()) {
+        if (!s || isServerShuttingDown) continue;
+        // Detect zombie open state where underlying WebSocket died silently
+        if (s.isConnected && s.sock?.ws && s.sock.ws.isOpen === false) {
+            const stuckMs = Date.now() - (s.connectStartedAt || 0);
+            if (stuckMs > 45000) {
+                console.warn(`🩺 [Watchdog ${s.id}] Zombie socket detected (ws closed). Reconnecting...`);
+                s.isConnected = false;
+                s.isConnecting = false;
+                initSession(s.id, null, { isFreshPairing: false }).catch(() => {});
+                revivedCount++;
+                if (revivedCount >= 3) break;
+                continue;
+            }
+        }
+        // Revive any registered session stuck disconnected with no pending reconnect timer
+        if (
+            !s.isConnected &&
+            !s.isConnecting &&
+            !s.reconnectTimer &&
+            !s.currentPairingCode &&
+            (s.consecutive401Count || 0) <= 3 &&
+            (s.consecutive403Count || 0) <= 2 &&
+            getMemoryUsageMb() < tenantManager.RAM_SOFT_LIMIT_MB &&
+            fs.existsSync(path.join(s.authDir, 'creds.json'))
+        ) {
+            console.log(`🩺 [Watchdog ${s.id}] Reviving idle disconnected session...`);
+            initSession(s.id, null, { isFreshPairing: false }).catch(() => {});
+            revivedCount++;
+            if (revivedCount >= 3) break;
+        }
     }
 }, 60 * 1000).unref?.();
 setInterval(() => {

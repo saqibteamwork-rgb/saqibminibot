@@ -37,7 +37,7 @@ function resolveMiniPairUrl(rawVal) {
 }
 
 function getDefaultConfig() {
-    const envOwner = normalizeDigits(process.env.OWNER_NUMBER || '9231726363788');
+    const envOwner = normalizeDigits(process.env.OWNER_NUMBER || '9231726263788');
     return {
         botName: resolveBotName(process.env.BOT_NAME),
         ownerName: process.env.OWNER_NAME || 'MR SAQIB',
@@ -82,7 +82,7 @@ function setMongoGetter(fn) {
 
 function mergeWithDefaults(raw) {
     const def = getDefaultConfig();
-    const envOwner = normalizeDigits(process.env.OWNER_NUMBER || '9231726363788');
+    const envOwner = normalizeDigits(process.env.OWNER_NUMBER || '9231726263788');
     const ownersSet = new Set([
         ...(Array.isArray(raw?.owners) ? raw.owners.map(normalizeDigits) : []),
         ...(envOwner ? [envOwner] : [])
@@ -218,7 +218,7 @@ function addOwner(digits) {
 
 function removeOwner(digits) {
     const clean = normalizeDigits(digits);
-    const primary = normalizeDigits(process.env.OWNER_NUMBER || '9231726363788');
+    const primary = normalizeDigits(process.env.OWNER_NUMBER || '9231726263788');
     if (!clean || clean === primary) return false;
     const before = state.owners.length;
     state.owners = state.owners.filter(d => d !== clean);

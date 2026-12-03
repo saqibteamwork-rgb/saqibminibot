@@ -15,6 +15,7 @@ const {
     getPrimaryOwnerDigits,
     formatReadablePhone,
     buildNewsletterContext,
+    getMenuImageBuffer,
     sendMediaOrTextCard,
     sendSeparateLinksCard,
     extractTargetJid,
@@ -250,6 +251,163 @@ function buildMenuHeader(ctx, displayedCommands) {
     );
 }
 
+async function sendInteractiveSelectMenu(ctx) {
+    const cfg = ctx.tenantConfig || configStore.getConfig();
+    const botName = cfg.botName || 'SIGMA MD';
+    const ownerName = cfg.ownerName || 'ADMIN';
+    const prefix = ctx.prefix || '.';
+    const total = ctx.registry.getAllCommands().length;
+
+    const categoryMeta = [
+        { key: 'core', icon: '🧭', label: 'Core & Menu', desc: 'Menu, profile, ping, alive, pair & core status.' },
+        { key: 'owner', icon: '👑', label: 'Owner & Admin', desc: 'MyBot, mode, autoreact, antidelete, autovv & channels.' },
+        { key: 'group', icon: '🛡️', label: 'Group Tools', desc: 'Kick, promote, antilink, welcome, tagall & lock.' },
+        { key: 'channel', icon: '📢', label: 'Channel & Vote', desc: 'Channel react, poll vote, follow & newsletter tools.' },
+        { key: 'downloader', icon: '📥', label: 'Downloader', desc: 'YouTube play/video, TikTok, IG, FB, APK & media.' },
+        { key: 'sticker', icon: '🎨', label: 'Stickers & AI', desc: 'Sticker maker, AI chat, image gen & sound effects.' },
+        { key: 'tools', icon: '🔧', label: 'Tools & Islamic', desc: 'Quran, translate, weather, QR, shorturl & utilities.' }
+    ];
+
+    const rows = [];
+    const catLines = [];
+    let idx = 1;
+    for (const meta of categoryMeta) {
+        const count = ctx.registry.getByCategory(meta.key).length;
+        if (!count) continue;
+        const num = String(idx++).padStart(2, '0');
+        catLines.push(`│ *${num}.* ${meta.icon} *${meta.label}* (${count})`);
+        rows.push({
+            header: `${meta.icon} ${meta.label} (${count})`,
+            title: `Open ${meta.label} (${count} Cmds)`,
+            description: meta.desc,
+            id: `${prefix}menu ${meta.key}`
+        });
+    }
+
+    const bodyText =
+        `${buildMenuHeader(ctx, total)}\n\n` +
+        `╭───〔 📚 *COMMAND CATEGORIES* 〕───⊷\n` +
+        `${catLines.join('\n')}\n` +
+        `╰─────────────────────────⊷\n\n` +
+        `▸ *${prefix}menu <category>* ya neeche dropdown se select karein\n` +
+        `▸ *${prefix}allmenu* — View all ${total} commands`;
+
+    const portalUrl = cfg.miniPairUrl || 'https://sigmamini.vercel.app';
+    const buttons = [
+        {
+            name: 'single_select',
+            buttonParamsJson: JSON.stringify({
+                title: `📂 Browse ${rows.length} Categories`,
+                sections: [
+                    {
+                        title: `📂 All ${rows.length} VIP Categories`,
+                        highlight_label: 'VIP Menu',
+                        rows
+                    },
+                    {
+                        title: '📜 Full Commands List',
+                        highlight_label: 'All',
+                        rows: [
+                            {
+                                header: `📜 All Commands (${total})`,
+                                title: `View All ${total} Commands`,
+                                description: 'Display complete command list in text menu.',
+                                id: `${prefix}allmenu`
+                            }
+                        ]
+                    }
+                ]
+            })
+        },
+        {
+            name: 'quick_reply',
+            buttonParamsJson: JSON.stringify({ display_text: '📜 All Commands', id: `${prefix}allmenu` })
+        },
+        {
+            name: 'quick_reply',
+            buttonParamsJson: JSON.stringify({ display_text: '🔗 Pair New Bot', id: `${prefix}pair` })
+        },
+        {
+            name: 'cta_url',
+            buttonParamsJson: JSON.stringify({
+                display_text: '🌐 Open Portal',
+                url: portalUrl,
+                merchant_url: portalUrl
+            })
+        }
+    ];
+
+    try {
+        const baileys = require('@whiskeysockets/baileys');
+        const { proto, generateWAMessageFromContent, prepareWAMessageMedia } = baileys;
+        const IM = proto.Message.InteractiveMessage;
+
+        let imageMessage = null;
+        if (typeof ctx.sock?.waUploadToServer === 'function') {
+            try {
+                const buf = cfg.customMenuPicUrl ? { url: cfg.customMenuPicUrl } : getMenuImageBuffer();
+                if (buf) {
+                    const upload = await Promise.race([
+                        prepareWAMessageMedia({ image: buf }, { upload: ctx.sock.waUploadToServer }),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))
+                    ]);
+                    imageMessage = upload?.imageMessage || null;
+                }
+            } catch (_) {}
+        }
+
+        const interactive = IM.create({
+            header: IM.Header.create({
+                title: `✦ ${botName} ✦`,
+                subtitle: `✦ ${botName} ✦`,
+                hasMediaAttachment: Boolean(imageMessage),
+                ...(imageMessage ? { imageMessage } : {})
+            }),
+            body: IM.Body.create({ text: bodyText }),
+            footer: IM.Footer.create({ text: `✦ Powered by ${ownerName}` }),
+            nativeFlowMessage: IM.NativeFlowMessage.create({
+                buttons,
+                messageVersion: 1
+            }),
+            contextInfo: { forwardingScore: 999, isForwarded: true }
+        });
+
+        const additionalNodes = [
+            {
+                tag: 'biz',
+                attrs: {},
+                content: [
+                    {
+                        tag: 'interactive',
+                        attrs: { type: 'native_flow', v: '1' },
+                        content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }]
+                    }
+                ]
+            }
+        ];
+
+        const waMsg = generateWAMessageFromContent(ctx.from, {
+            viewOnceMessage: {
+                message: {
+                    messageContextInfo: {
+                        deviceListMetadata: {},
+                        deviceListMetadataVersion: 2
+                    },
+                    interactiveMessage: interactive
+                }
+            }
+        }, { userJid: ctx.sock.user?.id, ...(ctx.quoteOpt || {}) });
+
+        await ctx.sock.relayMessage(ctx.from, waMsg.message, {
+            messageId: waMsg.key.id,
+            additionalNodes
+        });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 async function sendStyledMenu(ctx, sections, headerCommandCount) {
     const cfg = ctx.tenantConfig || configStore.getConfig();
     const headerText = buildMenuHeader(ctx, headerCommandCount);
@@ -287,6 +445,30 @@ const commands = [
         desc: 'SIGMA MD interactive menu, profile aur pair links',
         handler: async (ctx) => {
             ctx.react('⚡');
+            const arg0 = String(ctx.args[0] || '').toLowerCase().trim();
+            if (arg0 === '17' || ['select', 'selectmenu', 'vipmenu', 'dropdown'].includes(arg0)) {
+                const sentInteractive = await sendInteractiveSelectMenu(ctx);
+                if (sentInteractive) return;
+            }
+            if (arg0 === '18' || ['gif', 'gifmenu', 'rich', 'richmenu', 'admenu', 'banner'].includes(arg0)) {
+                const total = ctx.registry.getAllCommands().length;
+                const cfg = ctx.tenantConfig || configStore.getConfig();
+                const fullText = `${buildMenuHeader(ctx, total)}\n\n${CATEGORY_SECTIONS.map((sec) => {
+                    const cmds = ctx.registry.getByCategory(sec.key);
+                    return cmds.length ? makeBox(sec.title, cmds, ctx.prefix || '.') : '';
+                }).filter(Boolean).join('\n')}`.trim();
+                const adCtx = {
+                    externalAdReply: {
+                        title: `✦ ${cfg.botName || 'SIGMA MD'} ✦`,
+                        body: `VIP Automation • ${total} Commands`,
+                        mediaType: 1,
+                        renderLargerThumbnail: true,
+                        thumbnail: getMenuImageBuffer() || undefined,
+                        sourceUrl: cfg.miniPairUrl || 'https://sigmamini.vercel.app'
+                    }
+                };
+                return await ctx.sock.sendMessage(ctx.from, { text: fullText, contextInfo: adCtx }, ctx.quoteOpt);
+            }
             const argSection = ctx.args[0] ? resolveCategorySection(ctx.args[0]) : null;
             if (argSection) {
                 const count = ctx.registry.getByCategory(argSection.key).length;
@@ -294,6 +476,46 @@ const commands = [
             }
             const total = ctx.registry.getAllCommands().length;
             await sendStyledMenu(ctx, CATEGORY_SECTIONS, total);
+        }
+    },
+    {
+        name: 'selectmenu',
+        aliases: ['vipmenu', 'dropdownmenu', 'menu17'],
+        category: 'core',
+        desc: 'Interactive Category Dropdown Select Menu (Style 17)',
+        handler: async (ctx) => {
+            ctx.react('📂');
+            const sentInteractive = await sendInteractiveSelectMenu(ctx);
+            if (!sentInteractive) {
+                const total = ctx.registry.getAllCommands().length;
+                await sendStyledMenu(ctx, CATEGORY_SECTIONS, total);
+            }
+        }
+    },
+    {
+        name: 'gifmenu',
+        aliases: ['richmenu', 'admenu', 'bannermenu', 'menu18'],
+        category: 'core',
+        desc: 'Rich Ad-Banner / GIF Menu (Style 18)',
+        handler: async (ctx) => {
+            ctx.react('🎞️');
+            const total = ctx.registry.getAllCommands().length;
+            const cfg = ctx.tenantConfig || configStore.getConfig();
+            const fullText = `${buildMenuHeader(ctx, total)}\n\n${CATEGORY_SECTIONS.map((sec) => {
+                const cmds = ctx.registry.getByCategory(sec.key);
+                return cmds.length ? makeBox(sec.title, cmds, ctx.prefix || '.') : '';
+            }).filter(Boolean).join('\n')}`.trim();
+            const adCtx = {
+                externalAdReply: {
+                    title: `✦ ${cfg.botName || 'SIGMA MD'} ✦`,
+                    body: `VIP Automation • ${total} Commands`,
+                    mediaType: 1,
+                    renderLargerThumbnail: true,
+                    thumbnail: getMenuImageBuffer() || undefined,
+                    sourceUrl: cfg.miniPairUrl || 'https://sigmamini.vercel.app'
+                }
+            };
+            await ctx.sock.sendMessage(ctx.from, { text: fullText, contextInfo: adCtx }, ctx.quoteOpt);
         }
     },
     {

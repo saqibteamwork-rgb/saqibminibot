@@ -1577,7 +1577,9 @@ async function handleArcCommand(ctx, forcedAction = null) {
             }
 
             if (sub === 'inbox') {
-                const ownerJid = `${configStore.normalizeDigits(ctx.senderDigits) || '923438673242'}@s.whatsapp.net`;
+                const ownerDigits = configStore.normalizeDigits(ctx.senderDigits) || configStore.normalizeDigits(ctx.botNumber);
+                if (!ownerDigits) return ctx.reply('❌ Sender number resolve nahi ho saka.');
+                const ownerJid = `${ownerDigits}@s.whatsapp.net`;
                 fwd.targetJid = ownerJid;
                 fwd.enabled = true;
                 configStore.updateConfig({ channelForwarder: fwd });

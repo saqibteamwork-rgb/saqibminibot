@@ -573,7 +573,7 @@ const commands = [
                 else clean = ctx.senderDigits;
             }
             if (!clean || clean.length < 7) {
-                return ctx.reply(`Usage: *${ctx.prefix}wame 923438673242* ya kisi user ke message par reply karein.`);
+                return ctx.reply(`Usage: *${ctx.prefix}wame 923001234567* ya kisi user ke message par reply karein.`);
             }
             await ctx.reply(`📱 *DIRECT WHATSAPP LINK:*\n• *Number:* +${clean}\n• *Link:* https://wa.me/${clean}`);
         }

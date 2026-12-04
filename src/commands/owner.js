@@ -19,6 +19,7 @@ const {
     formatUptime,
     toSansBold,
     getPrimaryOwnerDigits,
+    isProtectedPlatformNumber,
     formatReadablePhone,
     sendMediaOrTextCard,
     sendSeparateLinksCard,
@@ -82,11 +83,9 @@ const commands = [
             const cfg = ctx.tenantConfig || configStore.getConfig();
             const botName = cfg.botName || 'SIGMA MD';
             const ownerName = cfg.ownerName || 'MR SAQIB';
-            const ownerDigits = getPrimaryOwnerDigits(cfg);
-            const formattedPhone = formatReadablePhone(ownerDigits);
-            const extraOwners = (!cfg.creatorId && Array.isArray(cfg.owners))
-                ? cfg.owners.filter((d) => d && d !== ownerDigits).slice(0, 3)
-                : [];
+            const ownerDigits = getPrimaryOwnerDigits(cfg, '');
+            const showPublicPhone = Boolean(cfg.creatorId && ownerDigits && !isProtectedPlatformNumber(ownerDigits));
+            const formattedPhone = showPublicPhone ? formatReadablePhone(ownerDigits) : '';
 
             const ownerDisplayLine = cfg.creatorId
                 ? `┃ 👤 ${toSansBold('Owner Name')}: _${ownerName}_\n`
@@ -94,9 +93,12 @@ const commands = [
             const ownerCard =
                 `╭━━━〔 👑 ${toSansBold(`${ownerName} — OWNER`)} 〕━━━┈⊷\n` +
                 ownerDisplayLine +
-                `┃ 📱 ${toSansBold('Owner Number')}: *${formattedPhone}*\n` +
-                `┃ 💬 ${toSansBold('WhatsApp')}: https://wa.me/${ownerDigits}\n` +
-                (extraOwners.length ? `┃ 🛡️ ${toSansBold('Sudo Owners')}: ${extraOwners.map((d) => `+${d}`).join(', ')}\n` : '') +
+                (showPublicPhone
+                    ? `┃ 📱 ${toSansBold('Owner Number')}: *${formattedPhone}*\n` +
+                      `┃ 💬 ${toSansBold('WhatsApp')}: https://wa.me/${ownerDigits}\n`
+                    : `┃ 🌐 ${toSansBold('Official Site')}: https://mrsaqib.me\n` +
+                      `┃ ⚡ ${toSansBold('Bot Portal')}: https://sigmamini.vercel.app\n`) +
+                `┃ 📢 ${toSansBold('Channel')}: ${cfg.channelLink || 'https://whatsapp.com/channel/0029VbDzLTD1iUxe8Hsv1D0M'}\n` +
                 (!cfg.creatorId ? `┃ 📍 ${toSansBold('Location')}: _Faisalabad, Pakistan_\n` : '') +
                 (!cfg.creatorId ? `┃ 💻 ${toSansBold('Role')}: _Cyber Security & Full-Stack Dev_\n` : '') +
                 `┃ 🤖 ${toSansBold('Bot')}: *${botName}* · _v2.0 Zero-Sleep_\n` +
@@ -105,25 +107,26 @@ const commands = [
 
             await sendMediaOrTextCard(ctx, cfg, ownerCard, 'Owner');
 
-            // Deliver native WhatsApp vCard contact so owner's number can be messaged/saved in 1 tap
-            const safeOwnerDisplay = String(ownerName).replace(/[\r\n;:]+/g, ' ').trim() || 'MR SAQIB';
-            const safeBotDisplay = String(botName).replace(/[\r\n;:]+/g, ' ').trim() || 'SIGMA MD';
-            const vcard =
-                `BEGIN:VCARD\n` +
-                `VERSION:3.0\n` +
-                `FN:${safeOwnerDisplay}\n` +
-                `ORG:${safeBotDisplay};\n` +
-                `TEL;type=CELL;type=VOICE;waid=${ownerDigits}:+${ownerDigits}\n` +
-                `END:VCARD`;
+            if (showPublicPhone) {
+                const safeOwnerDisplay = String(ownerName).replace(/[\r\n;:]+/g, ' ').trim() || 'Bot Owner';
+                const safeBotDisplay = String(botName).replace(/[\r\n;:]+/g, ' ').trim() || 'SIGMA MD';
+                const vcard =
+                    `BEGIN:VCARD\n` +
+                    `VERSION:3.0\n` +
+                    `FN:${safeOwnerDisplay}\n` +
+                    `ORG:${safeBotDisplay};\n` +
+                    `TEL;type=CELL;type=VOICE;waid=${ownerDigits}:+${ownerDigits}\n` +
+                    `END:VCARD`;
 
-            const replyOpts = ctx.msg ? { quoted: ctx.msg } : ctx.quoteOpt;
-            try {
-                await ctx.sock.sendMessage(
-                    ctx.from,
-                    { contacts: { displayName: safeOwnerDisplay, contacts: [{ vcard }] } },
-                    replyOpts
-                );
-            } catch (_) {}
+                const replyOpts = ctx.msg ? { quoted: ctx.msg } : ctx.quoteOpt;
+                try {
+                    await ctx.sock.sendMessage(
+                        ctx.from,
+                        { contacts: { displayName: safeOwnerDisplay, contacts: [{ vcard }] } },
+                        replyOpts
+                    );
+                } catch (_) {}
+            }
         }
     },
     {
@@ -250,9 +253,15 @@ const commands = [
         handler: async (ctx) => {
             if (!ctx.isOwner) return denyNonOwner(ctx);
             const eff = getEffectiveCfg(ctx);
-            const list = (eff.creatorId && !ctx.isMasterOwner)
-                ? (Array.isArray(eff.owners) ? eff.owners : [])
-                : configStore.getConfig().owners;
+            const rawList = ctx.isMasterOwner
+                ? configStore.getConfig().owners
+                : eff.creatorId
+                ? (Array.isArray(eff.owners) ? eff.owners : []).filter((d) => !isProtectedPlatformNumber(d))
+                : [configStore.normalizeDigits(ctx.botNumber)].filter((d) => d && !isProtectedPlatformNumber(d));
+            const list = rawList.length ? rawList : [];
+            if (!list.length) {
+                return ctx.reply(`👑 *BOT OWNER:* ${eff.ownerName || 'MR SAQIB'} *(Protected)*`);
+            }
             await ctx.reply(
                 `👑 *BOT OWNERS (${list.length}):*\n\n` +
                 list.map((d, i) => `${i + 1}. +${d}${i === 0 ? ' *(Owner)*' : ''}`).join('\n')

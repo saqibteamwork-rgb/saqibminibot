@@ -13,6 +13,7 @@ const {
     formatUptime,
     toSansBold,
     getPrimaryOwnerDigits,
+    isProtectedPlatformNumber,
     formatReadablePhone,
     buildNewsletterContext,
     getMenuImageBuffer,
@@ -539,8 +540,9 @@ const commands = [
             const cfg = ctx.tenantConfig || configStore.getConfig();
             const botName = cfg.botName || 'SIGMA MD';
             const ownerName = cfg.ownerName || 'MR SAQIB';
-            const ownerDigits = getPrimaryOwnerDigits(cfg);
-            const formattedPhone = formatReadablePhone(ownerDigits);
+            const ownerDigits = getPrimaryOwnerDigits(cfg, '');
+            const showPublicPhone = Boolean(cfg.creatorId && ownerDigits && !isProtectedPlatformNumber(ownerDigits));
+            const formattedPhone = showPublicPhone ? formatReadablePhone(ownerDigits) : 'Private';
             const userName = String(ctx.msg?.pushName || ctx.senderDigits || 'User').replace(/[*_~`]/g, '').trim() || 'User';
             const total = ctx.registry.getAllCommands().length;
             const usedMem = ctx.runtime.getMemoryUsageMb();
@@ -552,7 +554,7 @@ const commands = [
                 `┃ 🤖 ${toSansBold('Bot Name')}: ${toSansBold(botName)}\n` +
                 `┃ 👤 ${toSansBold('User')}: _${userName}_\n` +
                 `┃ 👑 ${toSansBold('Owner')}: ${toSansBold(ownerName)}\n` +
-                `┃ 📱 ${toSansBold('Owner Number')}: *${formattedPhone}*\n` +
+                (showPublicPhone ? `┃ 📱 ${toSansBold('Owner Number')}: *${formattedPhone}*\n` : '') +
                 `┃ 💻 ${toSansBold('Developer')}: _${devLabel}_\n` +
                 `┃ 🟢 ${toSansBold('Status')}: ${toSansBold('Connected & Active')}\n` +
                 `┃ 📂 ${toSansBold('Commands')}: ${toSansBold(`${total}+`)}\n` +

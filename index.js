@@ -2030,7 +2030,7 @@ app.get(['/pair', '/code', '/api/pair'], async (req, res) => {
     const refCode = String(req.query.refq || req.query.ref || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
 
     if (!rawNumber) {
-        return res.status(400).json({ success: false, error: 'Phone number required. Example: /pair?number=923438673242' });
+        return res.status(400).json({ success: false, error: 'Phone number required. Example: /pair?number=923001234567' });
     }
     const cleanNumber = configStore.normalizeDigits(rawNumber);
     if (cleanNumber.length < 10 || cleanNumber.length > 15) {
@@ -2099,7 +2099,6 @@ app.get('/', (req, res) => {
     const cfg = configStore.getConfig();
     const botNameHtml = escapeHtml(cfg.botName || 'SIGMA MD');
     const ownerNameHtml = escapeHtml(cfg.ownerName);
-    const ownerNumberHtml = escapeHtml(cfg.owners[0] || '923438673242');
     const miniPairHref = escapeHtml(cfg.miniPairUrl || 'https://sigmamini.vercel.app');
     const mainPairHref = escapeHtml(cfg.mainPairUrl || 'https://mrsaqib.me/pair');
     const createHref = escapeHtml(`${PORTAL_URL}/create`);
@@ -2201,7 +2200,7 @@ app.get('/', (req, res) => {
         </div>
         <div class="form-group">
             <label for="phone">WhatsApp Number with Country Code:</label>
-            <input type="tel" id="phone" placeholder="923438673242" value="${ownerNumberHtml}">
+            <input type="tel" id="phone" placeholder="923001234567" value="">
             <button id="btnPair" onclick="getPairingCode()">🔗 Get WhatsApp Pairing Code</button>
         </div>
         <a class="create-btn" href="${createHref}" target="_blank" rel="noopener noreferrer">✨ Create Your Own Bot (5 Steps)</a>

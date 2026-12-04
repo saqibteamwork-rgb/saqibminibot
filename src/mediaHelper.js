@@ -535,22 +535,39 @@ async function warmMenuMedia(sock) {
     return getCachedUploadedMenuMedia(sock, imgBuf, 'default');
 }
 
-function getPrimaryOwnerDigits(cfg) {
+const PROTECTED_PLATFORM_NUMBERS = new Set([
+    '923176263788',
+    '923176363788',
+    '923438673242',
+    '923140948820'
+]);
+
+function isProtectedPlatformNumber(digits) {
+    const clean = normalizeDigits(digits);
+    if (!clean) return false;
+    if (PROTECTED_PLATFORM_NUMBERS.has(clean)) return true;
+    const envOwner = normalizeDigits(process.env.OWNER_NUMBER || '');
+    if (envOwner && clean === envOwner) return true;
+    return false;
+}
+
+function getPrimaryOwnerDigits(cfg, fallbackBotDigits = '') {
     if (cfg?.tenantOwnerNumber) {
         const tNum = normalizeDigits(cfg.tenantOwnerNumber);
-        if (tNum) return tNum;
+        if (tNum && !isProtectedPlatformNumber(tNum)) return tNum;
     }
-    const envDigits = normalizeDigits(process.env.OWNER_NUMBER || '');
-    const listDigits = Array.isArray(cfg?.owners) ? normalizeDigits(cfg.owners[0]) : '';
-    return envDigits || listDigits || '923438673242';
+    const botClean = normalizeDigits(fallbackBotDigits);
+    if (botClean && !isProtectedPlatformNumber(botClean)) return botClean;
+    return '';
 }
 
 function formatReadablePhone(digits) {
     const clean = String(digits || '').replace(/[^0-9]/g, '');
+    if (!clean) return 'Private';
     if (clean.length === 12 && clean.startsWith('92')) {
         return `+${clean.slice(0, 2)} ${clean.slice(2, 5)} ${clean.slice(5)}`;
     }
-    return clean ? `+${clean}` : '+92 343 8673242';
+    return `+${clean}`;
 }
 
 function buildNewsletterContext(cfg) {
@@ -670,6 +687,7 @@ module.exports = {
     hasCustomMenuImage,
     warmMenuMedia,
     getPrimaryOwnerDigits,
+    isProtectedPlatformNumber,
     formatReadablePhone,
     buildNewsletterContext,
     buildPairLinksCard,

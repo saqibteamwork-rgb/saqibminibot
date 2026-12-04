@@ -1784,11 +1784,25 @@ app.post('/api/cluster-action', async (req, res) => {
         }
         const body = req.body || {};
         const secret = body.secret || req.headers['x-cluster-secret'];
-        if (body.action === 'resolve_channel' || body.action === 'resolve_poll' || body.action === 'resolve_group') {
-            const out = await clusterMesh.handleIncomingClusterAction(
-                { ...body, secret },
-                { getSock: getPrimarySock, getAllSocks: getOpenSockets }
-            );
+        if (
+            body.action === 'resolve_channel' ||
+            body.action === 'resolve_poll' ||
+            body.action === 'resolve_group' ||
+            body.action === 'collect_admin_channels' ||
+            body.action === 'cforward_single'
+        ) {
+            const out = await Promise.race([
+                clusterMesh.handleIncomingClusterAction(
+                    { ...body, secret },
+                    { getSock: getPrimarySock, getAllSocks: getOpenSockets }
+                ),
+                new Promise((resolve) => setTimeout(() => resolve({
+                    ok: false,
+                    timeout: true,
+                    nodeId: clusterMesh.getSelfUrl() || tenantManager.getWorkerId(),
+                    error: 'Action timed out after 24s'
+                }), 24000))
+            ]);
             return res.json(out);
         }
         if (body.action === 'gcjoin' || body.action === 'gcleave') {

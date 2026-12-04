@@ -403,12 +403,16 @@ async function getSubscribedChannels(sock, adminOnly = false) {
             const role = item?.viewer_metadata?.role;
             return role === 'ADMIN' || role === 'OWNER';
         })
-        .map((item) => ({
-            jid: item.id,
-            name: item.thread_metadata?.name?.text || item.name || item.id,
-            role: item?.viewer_metadata?.role || 'SUBSCRIBER',
-            followers: item?.thread_metadata?.subscribers_count ?? item?.subscribers ?? 0
-        }));
+        .map((item) => {
+            const inviteCode = item?.thread_metadata?.invite || item?.invite || null;
+            return {
+                jid: item.id,
+                name: item.thread_metadata?.name?.text || item.name || item.id,
+                role: item?.viewer_metadata?.role || 'SUBSCRIBER',
+                followers: item?.thread_metadata?.subscribers_count ?? item?.subscribers ?? 0,
+                link: inviteCode ? `https://whatsapp.com/channel/${inviteCode}` : null
+            };
+        });
 }
 
 function formatBytes(bytes) {

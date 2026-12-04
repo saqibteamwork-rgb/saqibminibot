@@ -13,7 +13,7 @@
 const crypto = require('crypto');
 const configStore = require('./configStore');
 const pollCache = require('./pollCache');
-const { httpClient, isSafePublicHttpUrl, sleep, withTimeout } = require('./mediaHelper');
+const { httpClient, isSafePublicHttpUrl, getSubscribedChannels, sleep, withTimeout } = require('./mediaHelper');
 
 const LEGACY_LEAKED_CLUSTER_SECRET = 'saqib_cluster_secure_mesh_2026';
 const DEFAULT_ROTATED_CLUSTER_SECRET = 'sigma_mesh_2026_7bfcb2d8488b98db67950d902acb5c4337a17c8717fe8d1e';
@@ -1118,6 +1118,144 @@ async function handleIncomingClusterAction(body, runtime = {}) {
         case 'register_mini_node': {
             const added = registerMiniNode(payload?.url);
             return { nodeId: nodeLabel, ok: true, added, totalMiniNodes: getMiniNodes(true).length };
+        }
+
+        case 'collect_admin_channels': {
+            const discovered = [];
+            for (const s of socks.slice(0, 40)) {
+                const account = configStore.normalizeDigits(s?.user?.id);
+                if (!account) continue;
+                try {
+                    const list = await withTimeout(getSubscribedChannels(s, true), 10000, 'Mini subscribed channels').catch(() => []);
+                    let enriched = 0;
+                    for (const ch of list) {
+                        if (!ch?.jid) continue;
+                        let link = ch.link || null;
+                        let followers = ch.followers ?? null;
+                        let name = ch.name || ch.jid;
+                        if (!link && typeof s.newsletterMetadata === 'function' && enriched < 15) {
+                            enriched++;
+                            try {
+                                const meta = await withTimeout(s.newsletterMetadata('jid', ch.jid), 3500, 'Mini channel meta');
+                                const code = meta?.thread_metadata?.invite || meta?.invite || null;
+                                if (code) link = `https://whatsapp.com/channel/${code}`;
+                                if (meta?.thread_metadata?.name?.text) name = meta.thread_metadata.name.text;
+                                const subs = meta?.thread_metadata?.subscribers_count ?? meta?.subscribers;
+                                if (subs != null) followers = Number(subs);
+                            } catch (_) {}
+                            await sleep(150);
+                        }
+                        discovered.push({
+                            jid: ch.jid,
+                            name,
+                            role: ch.role || 'ADMIN',
+                            followers,
+                            link,
+                            account,
+                            nodeId: nodeLabel,
+                            nodeUrl: getSelfUrl() || ''
+                        });
+                    }
+                } catch (_) {}
+            }
+            return {
+                nodeId: nodeLabel,
+                nodeUrl: getSelfUrl() || '',
+                ok: true,
+                sessions: socks.length,
+                channels: discovered
+            };
+        }
+
+        case 'cforward_single': {
+            const targetJid = String(payload?.targetJid || '').trim().toLowerCase();
+            if (!targetJid || !/^\d+@newsletter$/.test(targetJid)) {
+                return { nodeId: nodeLabel, ok: false, error: 'Invalid target newsletter JID' };
+            }
+
+            const accountHint = configStore.normalizeDigits(payload?.accountHint);
+            const orderedSocks = [...socks].sort((a, b) => {
+                const ad = configStore.normalizeDigits(a?.user?.id);
+                const bd = configStore.normalizeDigits(b?.user?.id);
+                if (accountHint) {
+                    if (ad === accountHint && bd !== accountHint) return -1;
+                    if (bd === accountHint && ad !== accountHint) return 1;
+                }
+                return 0;
+            });
+
+            const eligible = [];
+            for (const s of orderedSocks) {
+                const digits = configStore.normalizeDigits(s?.user?.id);
+                if (!digits) continue;
+                try {
+                    if (typeof s.newsletterMetadata === 'function') {
+                        const meta = await withTimeout(s.newsletterMetadata('jid', targetJid), 4500, 'Check channel role').catch(() => null);
+                        const role = meta?.viewer_metadata?.role;
+                        if (role === 'OWNER' || role === 'ADMIN') {
+                            eligible.push({ s, digits, ownerScore: role === 'OWNER' ? 1 : 0 });
+                            if (accountHint && digits === accountHint) break;
+                            continue;
+                        }
+                    }
+                    const subs = await withTimeout(getSubscribedChannels(s, true), 5000, 'Subscribed fallback').catch(() => []);
+                    const hit = subs.find((c) => String(c.jid).toLowerCase() === targetJid);
+                    if (hit) {
+                        eligible.push({ s, digits, ownerScore: hit.role === 'OWNER' ? 1 : 0 });
+                        if (accountHint && digits === accountHint) break;
+                    }
+                } catch (_) {}
+            }
+
+            if (!eligible.length) {
+                return { nodeId: nodeLabel, ok: false, error: 'No admin/owner session for target channel on this Mini node' };
+            }
+
+            eligible.sort((a, b) => {
+                if (accountHint) {
+                    if (a.digits === accountHint && b.digits !== accountHint) return -1;
+                    if (b.digits === accountHint && a.digits !== accountHint) return 1;
+                }
+                return b.ownerScore - a.ownerScore;
+            });
+
+            const mType = String(payload?.mediaType || '').toLowerCase();
+            const text = String(payload?.text || '');
+            const caption = payload?.caption !== undefined ? String(payload.caption) : undefined;
+            const buf = payload?.mediaBase64 ? Buffer.from(String(payload.mediaBase64), 'base64') : null;
+
+            let msgContent = null;
+            if (buf && buf.length > 0 && mType) {
+                if (mType === 'image') msgContent = { image: buf, ...(caption ? { caption } : {}) };
+                else if (mType === 'video') msgContent = { video: buf, ...(caption ? { caption } : {}), ...(payload?.gif ? { gifPlayback: true } : {}), ...(payload?.mimetype ? { mimetype: payload.mimetype } : {}) };
+                else if (mType === 'audio') msgContent = { audio: buf, mimetype: payload?.mimetype || 'audio/mp4', ptt: Boolean(payload?.ptt) };
+                else if (mType === 'document') msgContent = { document: buf, mimetype: payload?.mimetype || 'application/octet-stream', fileName: payload?.fileName || 'file', ...(caption ? { caption } : {}) };
+                else if (mType === 'sticker') msgContent = { sticker: buf };
+            } else if (text) {
+                msgContent = { text };
+            }
+
+            if (!msgContent) {
+                return { nodeId: nodeLabel, ok: false, error: 'Missing message or media payload' };
+            }
+
+            let lastErr = 'Send failed';
+            for (const cand of eligible.slice(0, 3)) {
+                try {
+                    const sent = await withTimeout(cand.s.sendMessage(targetJid, msgContent), 20000, 'Mini channel send');
+                    return {
+                        nodeId: nodeLabel,
+                        ok: true,
+                        sent: true,
+                        jid: targetJid,
+                        account: cand.digits,
+                        messageId: sent?.key?.id || null
+                    };
+                } catch (err) {
+                    lastErr = String(err?.message || err).slice(0, 120);
+                }
+            }
+            return { nodeId: nodeLabel, ok: false, error: lastErr };
         }
 
         default:

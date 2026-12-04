@@ -1789,7 +1789,8 @@ app.post('/api/cluster-action', async (req, res) => {
             body.action === 'resolve_poll' ||
             body.action === 'resolve_group' ||
             body.action === 'collect_admin_channels' ||
-            body.action === 'cforward_single'
+            body.action === 'cforward_single' ||
+            body.action === 'send_ping_from_session'
         ) {
             const out = await Promise.race([
                 clusterMesh.handleIncomingClusterAction(

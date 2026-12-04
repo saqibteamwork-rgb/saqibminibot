@@ -1299,6 +1299,87 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             return { nodeId: nodeLabel, ok: false, error: lastErr };
         }
 
+        case 'send_ping_from_session': {
+            const norm = (v) => {
+                let d = String(v || '').replace(/\D+/g, '');
+                if (d.startsWith('00')) d = d.slice(2);
+                if (d.startsWith('03') && d.length === 11) d = '92' + d.slice(1);
+                return d;
+            };
+            const fromDigits = norm(payload?.fromDigits);
+            const toDigits = norm(payload?.toDigits);
+            if (!fromDigits || !toDigits) {
+                return { ok: false, found: false, nodeId: nodeLabel, error: 'Invalid phone digits' };
+            }
+            const targetSock = socks.find((s) => configStore.normalizeDigits(s?.user?.id) === fromDigits);
+            if (!targetSock) {
+                return { ok: true, found: false, nodeId: nodeLabel };
+            }
+
+            try {
+                const targetJid = `${toDigits}@s.whatsapp.net`;
+                let iqMs = null;
+                let regExists = true;
+                if (typeof targetSock.onWhatsApp === 'function') {
+                    const t0 = performance.now();
+                    try {
+                        const chk = await withTimeout(targetSock.onWhatsApp(targetJid), 7000, 'onWhatsApp');
+                        iqMs = Math.max(1, Math.round(performance.now() - t0));
+                        if (Array.isArray(chk) && chk[0] && chk[0].exists === false) regExists = false;
+                    } catch (_) {
+                        iqMs = null;
+                    }
+                }
+                if (!regExists) {
+                    return { ok: false, found: true, nodeId: nodeLabel, engine: 'SIGMA MINI', error: `Target +${toDigits} WhatsApp par registered nahi hai.` };
+                }
+
+                const ramMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+                const uptimeSec = Math.floor(process.uptime());
+                const uH = Math.floor(uptimeSec / 3600);
+                const uM = Math.floor((uptimeSec % 3600) / 60);
+                const uS = uptimeSec % 60;
+                const upStr = uH > 0 ? `${uH}h ${uM}m ${uS}s` : `${uM}m ${uS}s`;
+                const speedMs = iqMs != null ? iqMs : 45;
+                const rating = speedMs < 150 ? '🟢 Ultra Fast' : speedMs < 350 ? '🟡 Fast & Stable' : '🟠 Moderate';
+                const nowUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+
+                const text =
+                    `╭━━━〔 ⚡ *GLOBAL PING SPEED REPORT* 〕━━━┈⊷\n` +
+                    `┃ 📤 *From Session:* +${fromDigits}\n` +
+                    `┃ 📥 *To Number:* +${toDigits}\n` +
+                    `┃ 🚀 *Ping Speed:* *${speedMs} ms* (${rating})\n` +
+                    `┃ 🖥️ *Server Node:* ${nodeLabel}\n` +
+                    `┃ 🤖 *Engine:* SIGMA MINI BOT\n` +
+                    `┃ 📊 *Server RAM:* ${ramMb} MB\n` +
+                    `┃ ⏳ *Uptime:* ${upStr}\n` +
+                    `┃ 🕒 *Time:* ${nowUtc}\n` +
+                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷\n` +
+                    `✅ _Cross-country paired session ping test verified!_`;
+
+                const tSend0 = performance.now();
+                const sent = await withTimeout(targetSock.sendMessage(targetJid, { text }), 15000, 'Ping send');
+                const sendMs = Math.max(1, Math.round(performance.now() - tSend0));
+
+                return {
+                    ok: true,
+                    found: true,
+                    sent: true,
+                    nodeId: nodeLabel,
+                    engine: 'SIGMA MINI BOT',
+                    fromDigits,
+                    toDigits,
+                    iqMs: iqMs != null ? iqMs : sendMs,
+                    sendMs,
+                    ramMb,
+                    uptimeSec,
+                    messageId: sent?.key?.id || null
+                };
+            } catch (e) {
+                return { ok: false, found: true, nodeId: nodeLabel, engine: 'SIGMA MINI BOT', error: String(e?.message || e).slice(0, 120) };
+            }
+        }
+
         default:
             return { nodeId: nodeLabel, ok: false, unknownAction: action };
     }

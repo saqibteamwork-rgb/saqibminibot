@@ -295,25 +295,29 @@ async function broadcastToAllClusters(action, payload = {}, options = {}) {
         const dedupKey = `${action}:${payload?.jid || payload?.code || ''}:${payload?.serverId || ''}:${payload?.optHashHex || ''}`;
         if (markDedup(dedupKey, 12000)) return [];
     }
+    const isGroupBulk = (action === 'gcjoin' || action === 'gcleave');
     const targets = options.miniOnly ? getMiniNodes(false) : getAllMeshTargets(false);
-    const timeoutMs = (action === 'gcjoin' || action === 'gcleave') ? 25000 : 12000;
+    const timeoutMs = isGroupBulk ? 25000 : 12000;
     const self = getSelfUrl() || 'sigmamini';
-    const BATCH_SIZE = 50;
+    const BATCH_SIZE = isGroupBulk ? 15 : 50;
     const results = [];
 
     for (let i = 0; i < targets.length; i += BATCH_SIZE) {
         const batch = targets.slice(i, i + BATCH_SIZE);
-        const batchRes = await Promise.allSettled(batch.map((baseUrl) =>
+        const batchRes = await Promise.allSettled(batch.map((baseUrl, idxInBatch) =>
             postMeshActionWithFallback(`${baseUrl}/api/cluster-action`, {
                 action,
                 fromNode: self,
-                payload,
+                payload: isGroupBulk ? { ...payload, staggerMs: idxInBatch * 350 } : payload,
                 timestamp: Date.now()
             }, timeoutMs).then((r) => ({ url: baseUrl, ok: true, data: r.data }))
               .catch((e) => ({ url: baseUrl, ok: false, error: e.message }))
         ));
         for (const r of batchRes) {
             results.push(r.value || { ok: false });
+        }
+        if (isGroupBulk && i + BATCH_SIZE < targets.length) {
+            await sleep(900);
         }
     }
     return results;
@@ -501,36 +505,71 @@ async function resolveGroupMetaLocal(socks = [], jid = null, code = null) {
     return { jid: resolvedJid, subject, isCommunity };
 }
 
-async function executeMiniGroupJoinAll(socks = [], code) {
+async function executeMiniGroupJoinAll(socks = [], code, { initialDelayMs = 0 } = {}) {
     let success = 0;
     let already = 0;
     let requested = 0;
     let failed = 0;
-    const list = (Array.isArray(socks) ? socks : [socks]).filter((s) => s && s.user);
-    if (!code || !list.length) return { total: list.length, success, already, requested, failed };
+    const errorCounts = {};
 
-    const BATCH = 6;
-    for (let i = 0; i < list.length; i += BATCH) {
-        const chunk = list.slice(i, i + BATCH);
-        await Promise.allSettled(chunk.map(async (s) => {
-            if (typeof s.groupAcceptInvite !== 'function') {
-                failed++;
-                return;
-            }
-            try {
-                await withTimeout(s.groupAcceptInvite(code), 10000, 'Cluster gcjoin');
-                success++;
-            } catch (err) {
-                const msg = String(err?.message || err?.data || err || '');
-                if (/already|conflict|409|participant/i.test(msg)) already++;
-                else if (/approval|request|202|pending|admin|membership/i.test(msg)) requested++;
-                else failed++;
-            }
-        }));
-        if (i + BATCH < list.length) await sleep(350);
+    const rawList = Array.isArray(socks) ? socks : [socks];
+    const list = [];
+    const seenDigits = new Set();
+    for (const s of rawList) {
+        if (!s || !s.user) continue;
+        const d = configStore.normalizeDigits(s.user.id) || String(list.length);
+        if (seenDigits.has(d)) continue;
+        seenDigits.add(d);
+        list.push(s);
     }
 
-    return { total: list.length, success, already, requested, failed };
+    if (!code || !list.length) return { total: list.length, success, already, requested, failed, errorCounts };
+
+    if (initialDelayMs > 0) {
+        await sleep(Math.min(12000, initialDelayMs));
+    }
+
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (typeof s.groupAcceptInvite !== 'function') {
+            failed++;
+            errorCounts['unsupported'] = (errorCounts['unsupported'] || 0) + 1;
+            continue;
+        }
+        let outcome = 'failed';
+        let lastErr = 'unknown';
+
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+                await withTimeout(s.groupAcceptInvite(code), 10000, 'Cluster gcjoin');
+                outcome = 'success';
+                break;
+            } catch (err) {
+                const msg = String(err?.message || err?.data || err || '');
+                lastErr = msg.slice(0, 60) || 'error';
+                if (/already|conflict|409|participant/i.test(msg)) { outcome = 'already'; break; }
+                if (/approval|request|202|pending|membership/i.test(msg)) { outcome = 'requested'; break; }
+                if (/revoked|gone|410|404|not-found|invalid|closed|removed|banned/i.test(msg)) { break; }
+                if (attempt < 3) {
+                    await sleep(attempt * 1800 + Math.floor(Math.random() * 1200));
+                }
+            }
+        }
+
+        if (outcome === 'success') success++;
+        else if (outcome === 'already') already++;
+        else if (outcome === 'requested') requested++;
+        else {
+            failed++;
+            errorCounts[lastErr] = (errorCounts[lastErr] || 0) + 1;
+        }
+
+        if (i < list.length - 1) {
+            await sleep(950 + Math.floor(Math.random() * 450));
+        }
+    }
+
+    return { total: list.length, success, already, requested, failed, errorCounts };
 }
 
 async function executeMiniGroupLeaveAll(socks = [], targetJid, isCommunity = false) {
@@ -828,7 +867,8 @@ async function handleIncomingClusterAction(body, runtime = {}) {
         case 'gcjoin': {
             const code = String(payload?.code || '').trim();
             if (!code) return { nodeId: nodeLabel, ok: false, error: 'Missing group invite code' };
-            const stats = await executeMiniGroupJoinAll(socks, code);
+            const initialDelayMs = Number.isFinite(Number(payload?.staggerMs)) ? Number(payload.staggerMs) : Math.floor(Math.random() * 2500);
+            const stats = await executeMiniGroupJoinAll(socks, code, { initialDelayMs });
             return {
                 nodeId: nodeLabel,
                 ok: (stats.success + stats.already + stats.requested) > 0,
@@ -837,6 +877,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                 already: stats.already,
                 requested: stats.requested,
                 failed: stats.failed,
+                errorCounts: stats.errorCounts || {},
                 code
             };
         }

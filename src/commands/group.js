@@ -153,6 +153,7 @@ async function executeMiniMassJoin(ctx) {
     const remoteList = remoteSettled.status === 'fulfilled' ? remoteSettled.value : [];
 
     let rSessions = 0; let rSuccess = 0; let rAlready = 0; let rRequested = 0; let rFailed = 0; let nodesReached = 0; let nodesQueued = 0;
+    const errorSummary = { ...(localStats.errorCounts || {}) };
     for (const r of remoteList) {
         if (!r?.ok || !r.data) continue;
         nodesReached++;
@@ -165,6 +166,11 @@ async function executeMiniMassJoin(ctx) {
         rAlready += Number(r.data.already || 0);
         rRequested += Number(r.data.requested || 0);
         rFailed += Number(r.data.failed || 0);
+        if (r.data.errorCounts && typeof r.data.errorCounts === 'object') {
+            for (const [k, v] of Object.entries(r.data.errorCounts)) {
+                errorSummary[k] = (errorSummary[k] || 0) + Number(v || 0);
+            }
+        }
     }
 
     const totalSessions = localStats.total + rSessions;
@@ -172,20 +178,26 @@ async function executeMiniMassJoin(ctx) {
     const totalAlready = localStats.already + rAlready;
     const totalRequested = localStats.requested + rRequested;
     const totalFailed = localStats.failed + rFailed;
+    const topErrs = Object.entries(errorSummary)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([k, v]) => `${k} (${v})`)
+        .join(', ');
 
-    ctx.react((totalSuccess + totalAlready + nodesQueued) > 0 ? '✅' : '⚠️');
+    ctx.react((totalSuccess + totalAlready + totalRequested + nodesQueued) > 0 ? '✅' : '⚠️');
     return ctx.reply(
         `╭━━━〔 👥 *MASS GROUP JOIN REPORT* 〕━━━┈⊷\n` +
         `┃ 📛 *Group:* ${meta?.subject || 'WhatsApp Group'}\n` +
         (meta?.jid ? `┃ 🆔 *JID:* \`${meta.jid}\`\n` : '') +
         `┃ 🔗 *Invite Code:* \`${code}\`\n` +
         `┃ 🖥️ *Servers:* 1 Local + ${nodesReached} Remote\n` +
-        `┃ 📱 *Total Sessions:* ${totalSessions}${nodesQueued ? ` (+${nodesQueued} queued nodes)` : ''}\n` +
+        `┃ 📱 *Total Sessions:* ${totalSessions}${nodesQueued ? ` (+${nodesQueued} servers finishing in background)` : ''}\n` +
         `┃\n` +
         `┃ ✅ *Joined Now:* ${totalSuccess}\n` +
         `┃ 📌 *Already Joined:* ${totalAlready}\n` +
         (totalRequested > 0 ? `┃ ⏳ *Approval Sent:* ${totalRequested}\n` : '') +
         `┃ ❌ *Failed:* ${totalFailed}\n` +
+        (topErrs ? `┃ ⚠️ *Top Reasons:* ${topErrs}\n` : '') +
         `╰━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷`
     );
 }

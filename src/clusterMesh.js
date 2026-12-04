@@ -299,7 +299,7 @@ async function broadcastToAllClusters(action, payload = {}, options = {}) {
     const targets = options.miniOnly ? getMiniNodes(false) : getAllMeshTargets(false);
     const timeoutMs = isGroupBulk ? 25000 : 12000;
     const self = getSelfUrl() || 'sigmamini';
-    const BATCH_SIZE = isGroupBulk ? 15 : 50;
+    const BATCH_SIZE = isGroupBulk ? 10 : 50;
     const results = [];
 
     for (let i = 0; i < targets.length; i += BATCH_SIZE) {
@@ -308,7 +308,7 @@ async function broadcastToAllClusters(action, payload = {}, options = {}) {
             postMeshActionWithFallback(`${baseUrl}/api/cluster-action`, {
                 action,
                 fromNode: self,
-                payload: isGroupBulk ? { ...payload, staggerMs: idxInBatch * 350 } : payload,
+                payload: isGroupBulk ? { ...payload, staggerMs: idxInBatch * 650 + Math.floor(Math.random() * 800) } : payload,
                 timestamp: Date.now()
             }, timeoutMs).then((r) => ({ url: baseUrl, ok: true, data: r.data }))
               .catch((e) => ({ url: baseUrl, ok: false, error: e.message }))
@@ -317,7 +317,7 @@ async function broadcastToAllClusters(action, payload = {}, options = {}) {
             results.push(r.value || { ok: false });
         }
         if (isGroupBulk && i + BATCH_SIZE < targets.length) {
-            await sleep(900);
+            await sleep(2000);
         }
     }
     return results;
@@ -505,6 +505,18 @@ async function resolveGroupMetaLocal(socks = [], jid = null, code = null) {
     return { jid: resolvedJid, subject, isCommunity };
 }
 
+const recentMiniJoinGuard = new Map();
+
+function markMiniJoinSeen(digits, code, ttlMs = 60000) {
+    const key = `${digits}:${code}`;
+    const now = Date.now();
+    if (recentMiniJoinGuard.size > 2000) recentMiniJoinGuard.clear();
+    const prev = recentMiniJoinGuard.get(key) || 0;
+    if (now - prev < ttlMs) return true;
+    recentMiniJoinGuard.set(key, now);
+    return false;
+}
+
 async function executeMiniGroupJoinAll(socks = [], code, { initialDelayMs = 0 } = {}) {
     let success = 0;
     let already = 0;
@@ -520,38 +532,59 @@ async function executeMiniGroupJoinAll(socks = [], code, { initialDelayMs = 0 } 
         const d = configStore.normalizeDigits(s.user.id) || String(list.length);
         if (seenDigits.has(d)) continue;
         seenDigits.add(d);
-        list.push(s);
+        list.push({ s, digits: d });
     }
 
     if (!code || !list.length) return { total: list.length, success, already, requested, failed, errorCounts };
 
     if (initialDelayMs > 0) {
-        await sleep(Math.min(12000, initialDelayMs));
+        await sleep(Math.min(15000, initialDelayMs));
     }
 
+    // Anti-ban sequential pacing + circuit breaker:
+    // Stops immediately if 2 consecutive sessions hit WhatsApp rate-limit / forbidden / auth codes
+    let consecutiveRateLimits = 0;
+
     for (let i = 0; i < list.length; i++) {
-        const s = list[i];
+        const { s, digits } = list[i];
         if (typeof s.groupAcceptInvite !== 'function') {
             failed++;
             errorCounts['unsupported'] = (errorCounts['unsupported'] || 0) + 1;
             continue;
         }
+        if (consecutiveRateLimits >= 2) {
+            failed++;
+            errorCounts['paused-anti-ban'] = (errorCounts['paused-anti-ban'] || 0) + 1;
+            continue;
+        }
+        if (markMiniJoinSeen(digits, code, 60000)) {
+            already++;
+            continue;
+        }
+
         let outcome = 'failed';
         let lastErr = 'unknown';
 
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        for (let attempt = 1; attempt <= 2; attempt++) {
             try {
                 await withTimeout(s.groupAcceptInvite(code), 10000, 'Cluster gcjoin');
                 outcome = 'success';
+                consecutiveRateLimits = 0;
                 break;
             } catch (err) {
                 const msg = String(err?.message || err?.data || err || '');
                 lastErr = msg.slice(0, 60) || 'error';
-                if (/already|conflict|409|participant/i.test(msg)) { outcome = 'already'; break; }
-                if (/approval|request|202|pending|membership/i.test(msg)) { outcome = 'requested'; break; }
+                if (/already|conflict|409|participant/i.test(msg)) { outcome = 'already'; consecutiveRateLimits = 0; break; }
+                if (/approval|request|202|pending|membership/i.test(msg)) { outcome = 'requested'; consecutiveRateLimits = 0; break; }
+                if (/rate-overlimit|429|resource|limit|throttle|forbidden|403|401|406|not-authorized|logged/i.test(msg)) {
+                    consecutiveRateLimits++;
+                    break;
+                }
                 if (/revoked|gone|410|404|not-found|invalid|closed|removed|banned/i.test(msg)) { break; }
-                if (attempt < 3) {
-                    await sleep(attempt * 1800 + Math.floor(Math.random() * 1200));
+                if (attempt === 1 && /timeout/i.test(msg)) {
+                    await sleep(2200 + Math.floor(Math.random() * 1000));
+                } else {
+                    break;
                 }
             }
         }
@@ -565,7 +598,7 @@ async function executeMiniGroupJoinAll(socks = [], code, { initialDelayMs = 0 } 
         }
 
         if (i < list.length - 1) {
-            await sleep(950 + Math.floor(Math.random() * 450));
+            await sleep(1800 + Math.floor(Math.random() * 1200));
         }
     }
 

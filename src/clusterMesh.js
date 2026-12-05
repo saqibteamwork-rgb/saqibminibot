@@ -1387,36 +1387,13 @@ async function handleIncomingClusterAction(body, runtime = {}) {
 
                 const ramMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
                 const uptimeSec = Math.floor(process.uptime());
-                const uH = Math.floor(uptimeSec / 3600);
-                const uM = Math.floor((uptimeSec % 3600) / 60);
-                const uS = uptimeSec % 60;
-                const upStr = uH > 0 ? `${uH}h ${uM}m ${uS}s` : `${uM}m ${uS}s`;
                 const speedMs = iqMs != null ? iqMs : 45;
-                const rating = speedMs < 150 ? '🟢 Ultra Fast' : speedMs < 350 ? '🟡 Fast & Stable' : '🟠 Moderate';
-                const nowUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-                const quoteBlock = customMessage
-                    ? `\n\n╭━━━〔 💬 *MESSAGE / QUOTE* 〕━━━┈⊷\n${customMessage
-                          .split(/\r?\n/)
-                          .map((line) => `┃ ${line}`)
-                          .join('\n')}\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷`
-                    : '';
-
-                const text =
-                    `╭━━━〔 ⚡ *GLOBAL PING SPEED REPORT* 〕━━━┈⊷\n` +
-                    `┃ 📤 *From Session:* +${senderDigits}\n` +
-                    `┃ 📥 *To Number:* +${toDigits}\n` +
-                    `┃ 🚀 *Ping Speed:* *${speedMs} ms* (${rating})\n` +
-                    `┃ 🖥️ *Server Node:* ${nodeLabel}\n` +
-                    `┃ 🤖 *Engine:* SIGMA MINI BOT\n` +
-                    `┃ 📊 *Server RAM:* ${ramMb} MB\n` +
-                    `┃ ⏳ *Uptime:* ${upStr}\n` +
-                    `┃ 🕒 *Time:* ${nowUtc}\n` +
-                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷` +
-                    quoteBlock +
-                    `\n✅ _Cross-country paired session ping test verified!_`;
+                const text = customMessage
+                    ? `⚡ Speed: ${speedMs} ms\n\n${customMessage}`
+                    : `⚡ Speed: ${speedMs} ms`;
 
                 const tSend0 = performance.now();
-                const sent = await withTimeout(s.sendMessage(targetJid, { text }), 15000, 'Ping send');
+                const sent = await withTimeout(s.sendMessage(targetJid, { text, skipChannelCard: true }), 15000, 'Ping send');
                 const sendMs = Math.max(1, Math.round(performance.now() - tSend0));
 
                 // 2. Delete sender chat + block target right after message delivery flushes

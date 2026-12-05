@@ -12,6 +12,8 @@ const tenantManager = require('../tenantManager');
 const {
     extractTargetJid,
     resolveJidToDigits,
+    resolveLidAndPnPair,
+    safeUpdateBlockStatus,
     extractMedia,
     unwrapMessage,
     getContextInfo,
@@ -67,8 +69,16 @@ async function resolveDigitsFromArgsOrQuote(ctx) {
     if (!jid) return null;
     const unwrapped = unwrapMessage(msg.message);
     const mCtx = getContextInfo(unwrapped);
-    const digits = await resolveJidToDigits(sock, jid, mCtx?.participantAlt || null, groupMeta);
-    return { jid, digits };
+    const hasExplicitTarget = Boolean(
+        mCtx?.mentionedJid?.length > 0 ||
+        mCtx?.participant ||
+        (Array.isArray(args) && args.some((a) => String(a || '').replace(/[^0-9]/g, '').length >= 7))
+    );
+    const isDmFallback = !hasExplicitTarget && !String(msg?.key?.remoteJid || '').endsWith('@g.us');
+    const altJid = mCtx?.participantAlt || (isDmFallback ? (msg?.key?.remoteJidAlt || msg?.key?.senderPn || null) : null);
+    const pair = await resolveLidAndPnPair(sock, jid, { altJid, groupMeta });
+    const digits = pair?.digits || await resolveJidToDigits(sock, jid, altJid, groupMeta);
+    return { jid: pair?.pnJid || jid, lidJid: pair?.lidJid || null, altJid, digits };
 }
 
 const commands = [
@@ -277,9 +287,18 @@ const commands = [
         handler: async (ctx) => {
             if (!ctx.isOwner) return denyNonOwner(ctx);
             const target = await resolveDigitsFromArgsOrQuote(ctx);
-            if (!target?.digits) return ctx.reply(`Usage: *${ctx.prefix}block @user* ya number likhein.`);
-            await ctx.sock.updateBlockStatus(`${target.digits}@s.whatsapp.net`, 'block');
-            await ctx.reply(`🚫 *+${target.digits}* ko WhatsApp par block kar diya gaya!`);
+            if (!target?.jid && !target?.digits) {
+                return ctx.reply(`Usage: *${ctx.prefix}block @user*, reply, DM chat, ya number likhein.`);
+            }
+            const res = await safeUpdateBlockStatus(ctx.sock, target.jid || target.digits, 'block', {
+                altJid: target.altJid || target.lidJid,
+                groupMeta: ctx.groupMeta
+            });
+            if (!res.ok) {
+                return ctx.reply(`❌ Block fail hua: ${res.error || 'Unknown WhatsApp error'}`);
+            }
+            const label = res.digits || target.digits || (target.jid || '').split('@')[0];
+            await ctx.reply(`🚫 *+${label}* ko WhatsApp par block kar diya gaya!`);
         }
     },
     {
@@ -291,9 +310,18 @@ const commands = [
         handler: async (ctx) => {
             if (!ctx.isOwner) return denyNonOwner(ctx);
             const target = await resolveDigitsFromArgsOrQuote(ctx);
-            if (!target?.digits) return ctx.reply(`Usage: *${ctx.prefix}unblock 923001234567*`);
-            await ctx.sock.updateBlockStatus(`${target.digits}@s.whatsapp.net`, 'unblock');
-            await ctx.reply(`✅ *+${target.digits}* ko unblock kar diya gaya!`);
+            if (!target?.jid && !target?.digits) {
+                return ctx.reply(`Usage: *${ctx.prefix}unblock 923001234567* ya DM chat mein run karein.`);
+            }
+            const res = await safeUpdateBlockStatus(ctx.sock, target.jid || target.digits, 'unblock', {
+                altJid: target.altJid || target.lidJid,
+                groupMeta: ctx.groupMeta
+            });
+            if (!res.ok) {
+                return ctx.reply(`❌ Unblock fail hua: ${res.error || 'Unknown WhatsApp error'}`);
+            }
+            const label = res.digits || target.digits || (target.jid || '').split('@')[0];
+            await ctx.reply(`✅ *+${label}* ko unblock kar diya gaya!`);
         }
     },
     {

@@ -1773,7 +1773,7 @@ app.use('/assets', express.static(path.join(__dirname, 'assets'), { maxAge: '7d'
 
 function verifyClusterRequest(req) {
     const body = req.body || {};
-    const secret = String(body.secret || req.headers['x-cluster-secret'] || '');
+    const secret = String(body.secret || req.headers['x-cluster-secret'] || req.query?.secret || '');
     return clusterMesh.verifyClusterSecret(secret);
 }
 
@@ -1918,6 +1918,41 @@ app.post('/internal/refresh-tenant', async (req, res) => {
         }
     }
     return res.json({ success: true, updated: Boolean(updated) });
+});
+
+app.get('/api/sessions', (req, res) => {
+    if (!verifyClusterRequest(req)) {
+        return res.status(401).json({ success: false, error: 'Unauthorized cluster secret' });
+    }
+    const memSessions = [];
+    for (const [key, sess] of sessions.entries()) {
+        if (!sess) continue;
+        const cleanDigits = configStore.normalizeDigits(
+            sess.cachedBotDigits || sess.sock?.user?.id?.split('@')[0]?.split(':')[0] || key
+        );
+        const meta = tenantManager.getSessionMeta(cleanDigits || key);
+        memSessions.push({
+            id: String(sess.id || key),
+            phone: sess.cachedBotPn || sess.sock?.user?.id || cleanDigits || String(key),
+            digits: cleanDigits,
+            name: sess.sock?.user?.name || meta?.tenantConfig?.ownerName || null,
+            connected: Boolean(sess.isConnected),
+            isInit: Boolean(sess.isConnecting),
+            creatorId: meta?.creatorId || null,
+            username: meta?.tenantConfig?.username || null,
+            botName: meta?.tenantConfig?.botName || null
+        });
+    }
+    return res.json({
+        success: true,
+        currentNode: tenantManager.getWorkerId(),
+        workerId: tenantManager.getWorkerId(),
+        ramUsageMb: getMemoryUsageMb(),
+        maxSessions: tenantManager.MAX_SESSIONS,
+        activeCount: getConnectedCount(),
+        memCount: memSessions.length,
+        memSessions
+    });
 });
 
 app.post('/internal/check-sessions', (req, res) => {

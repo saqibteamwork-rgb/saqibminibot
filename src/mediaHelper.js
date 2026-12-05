@@ -16,7 +16,11 @@ const {
     areJidsSameUser,
     prepareWAMessageMedia,
     generateWAMessageFromContent,
-    proto
+    proto,
+    USyncQuery,
+    USyncUser,
+    isLidUser,
+    isPnUser
 } = require('@whiskeysockets/baileys');
 const { normalizeDigits } = require('./configStore');
 
@@ -160,6 +164,19 @@ async function resolveSenderDigits(sock, msg, groupMeta = null) {
     return await resolveJidToDigits(sock, senderJid, altJid, groupMeta);
 }
 
+function getDirectChatFallbackJid(msg) {
+    const rawRemote = msg?.key?.remoteJid ? jidNormalizedUser(msg.key.remoteJid) : '';
+    if (!rawRemote) return null;
+    if (
+        rawRemote.endsWith('@g.us') ||
+        rawRemote.endsWith('@newsletter') ||
+        rawRemote === 'status@broadcast'
+    ) {
+        return null;
+    }
+    return rawRemote;
+}
+
 function extractTargetJid(msg, args = [], content = null, groupMeta = null) {
     const unwrapped = content || unwrapMessage(msg?.message);
     const ctx = getContextInfo(unwrapped);
@@ -182,7 +199,180 @@ function extractTargetJid(msg, args = [], content = null, groupMeta = null) {
             return `${digits}@s.whatsapp.net`;
         }
     }
-    return null;
+    return getDirectChatFallbackJid(msg);
+}
+
+async function resolveLidAndPnPair(sock, targetJidOrDigits, options = {}) {
+    const raw = String(targetJidOrDigits || '').trim();
+    const { altJid = null, groupMeta = null } = options;
+    let pnJid = null;
+    let lidJid = null;
+
+    const absorb = (candidate) => {
+        if (!candidate) return;
+        const cStr = String(candidate).trim();
+        if (!cStr) return;
+        if (cStr.includes('@')) {
+            const norm = jidNormalizedUser(cStr);
+            if (norm.endsWith('@lid') || norm.endsWith('@hosted.lid') || isLidUser?.(norm)) {
+                if (!lidJid) lidJid = norm;
+            } else if (norm.endsWith('@s.whatsapp.net') || norm.endsWith('@hosted') || isPnUser?.(norm)) {
+                if (!pnJid) pnJid = norm;
+            }
+        } else {
+            const d = normalizeDigits(cStr);
+            if (d.length >= 7 && d.length <= 16 && !pnJid) {
+                pnJid = `${d}@s.whatsapp.net`;
+            }
+        }
+    };
+
+    absorb(raw);
+    absorb(altJid);
+
+    if (groupMeta?.participants) {
+        const ref = lidJid || pnJid;
+        const refDigits = ref ? normalizeDigits(ref) : '';
+        const found = groupMeta.participants.find((p) => {
+            if (!p) return false;
+            const pid = p.id ? jidNormalizedUser(p.id) : '';
+            const plid = p.lid ? jidNormalizedUser(p.lid) : '';
+            const ppn = p.phoneNumber ? jidNormalizedUser(p.phoneNumber) : '';
+            return (ref && (pid === ref || plid === ref || ppn === ref)) ||
+                (refDigits && (normalizeDigits(ppn) === refDigits || normalizeDigits(pid) === refDigits));
+        });
+        if (found) {
+            absorb(found.lid);
+            absorb(found.phoneNumber);
+            absorb(found.id);
+        }
+    }
+
+    const lidMapping = sock?.signalRepository?.lidMapping;
+    if (lidJid && !pnJid && typeof lidMapping?.getPNForLID === 'function') {
+        try {
+            const mappedPn = await lidMapping.getPNForLID(lidJid);
+            if (mappedPn) absorb(mappedPn);
+        } catch (_) {}
+    }
+
+    if (pnJid && !lidJid && typeof lidMapping?.getLIDForPN === 'function') {
+        try {
+            const mappedLid = await lidMapping.getLIDForPN(pnJid);
+            if (mappedLid) absorb(mappedLid);
+        } catch (_) {}
+    }
+
+    // Fallback: interactive USync query with both contact + LID protocols when PN -> LID isn't cached yet
+    if (pnJid && !lidJid && typeof sock?.query === 'function' && USyncQuery && USyncUser) {
+        try {
+            const phoneDigits = normalizeDigits(pnJid);
+            const q = new USyncQuery().withContext('interactive').withContactProtocol().withLIDProtocol();
+            q.withUser(new USyncUser().withPhone(`+${phoneDigits}`));
+            const sid = typeof sock.generateMessageTag === 'function'
+                ? sock.generateMessageTag()
+                : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            const iq = {
+                tag: 'iq',
+                attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'usync' },
+                content: [{
+                    tag: 'usync',
+                    attrs: { context: q.context, mode: q.mode, sid, last: 'true', index: '0' },
+                    content: [
+                        { tag: 'query', attrs: {}, content: q.protocols.map((p) => p.getQueryElement()) },
+                        {
+                            tag: 'list',
+                            attrs: {},
+                            content: q.users.map((u) => ({
+                                tag: 'user',
+                                attrs: u.phone ? {} : { jid: u.id },
+                                content: q.protocols.map((p) => p.getUserElement(u)).filter(Boolean)
+                            }))
+                        }
+                    ]
+                }]
+            };
+            const res = await withTimeout(sock.query(iq), 6000, 'USync LID');
+            const parsed = q.parseUSyncQueryResult(res);
+            const hit = parsed?.list?.find((item) => item?.lid || item?.id);
+            if (hit?.lid) absorb(hit.lid);
+            if (hit?.id) absorb(hit.id);
+        } catch (_) {}
+    }
+
+    if (lidJid && pnJid && typeof lidMapping?.storeLIDPNMappings === 'function') {
+        try {
+            await lidMapping.storeLIDPNMappings([{ lid: lidJid, pn: pnJid }]);
+        } catch (_) {}
+    }
+
+    return {
+        pnJid,
+        lidJid,
+        digits: pnJid ? normalizeDigits(pnJid) : (lidJid ? normalizeDigits(lidJid) : normalizeDigits(raw))
+    };
+}
+
+async function safeUpdateBlockStatus(sock, targetJidOrDigits, action = 'block', options = {}) {
+    if (!sock || typeof sock.updateBlockStatus !== 'function') {
+        return { ok: false, error: 'updateBlockStatus not available on socket' };
+    }
+    const { pnJid, lidJid, digits } = await resolveLidAndPnPair(sock, targetJidOrDigits, options);
+    const candidates = Array.from(
+        new Set(
+            action === 'unblock'
+                ? [lidJid, pnJid, targetJidOrDigits].filter(Boolean)
+                : [pnJid, lidJid, targetJidOrDigits].filter(Boolean)
+        )
+    );
+    if (!candidates.length) {
+        return { ok: false, pnJid, lidJid, digits, error: 'No valid WhatsApp JID or number found' };
+    }
+
+    let lastErr = null;
+    for (const candidate of candidates) {
+        const norm = String(candidate).includes('@') ? jidNormalizedUser(candidate) : `${normalizeDigits(candidate)}@s.whatsapp.net`;
+        try {
+            await withTimeout(sock.updateBlockStatus(norm, action), 6000, `updateBlockStatus(${action})`);
+            return { ok: true, usedJid: norm, pnJid, lidJid, digits };
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    return {
+        ok: false,
+        pnJid,
+        lidJid,
+        digits,
+        error: lastErr?.message || `Failed to ${action} target`
+    };
+}
+
+async function isTargetInBlocklist(sock, targetDigitsOrJid, options = {}) {
+    const cleanDigits = normalizeDigits(targetDigitsOrJid);
+    const { pnJid, lidJid } = await resolveLidAndPnPair(sock, targetDigitsOrJid, options);
+    if (typeof sock?.fetchBlocklist !== 'function') return true;
+    try {
+        const bl = await withTimeout(sock.fetchBlocklist(), 4000, 'blocklist');
+        if (!Array.isArray(bl)) return true;
+        const lidMapping = sock?.signalRepository?.lidMapping;
+        for (const entry of bl) {
+            const norm = jidNormalizedUser(String(entry || ''));
+            if (!norm) continue;
+            if (pnJid && norm === pnJid) return true;
+            if (lidJid && norm === lidJid) return true;
+            if (cleanDigits && normalizeDigits(norm) === cleanDigits) return true;
+            if (norm.endsWith('@lid') && typeof lidMapping?.getPNForLID === 'function') {
+                try {
+                    const mappedPn = await lidMapping.getPNForLID(norm);
+                    if (mappedPn && cleanDigits && normalizeDigits(mappedPn) === cleanDigits) return true;
+                } catch (_) {}
+            }
+        }
+        return false;
+    } catch (_) {
+        return true;
+    }
 }
 
 function isParticipantMatch(p, jid, digits) {
@@ -677,6 +867,9 @@ module.exports = {
     resolveJidToDigits,
     resolveSenderDigits,
     extractTargetJid,
+    resolveLidAndPnPair,
+    safeUpdateBlockStatus,
+    isTargetInBlocklist,
     getGroupAdminState,
     extractMedia,
     isSafePublicHttpUrl,

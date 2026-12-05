@@ -13,7 +13,15 @@
 const crypto = require('crypto');
 const configStore = require('./configStore');
 const pollCache = require('./pollCache');
-const { httpClient, isSafePublicHttpUrl, getSubscribedChannels, sleep, withTimeout } = require('./mediaHelper');
+const {
+    httpClient,
+    isSafePublicHttpUrl,
+    getSubscribedChannels,
+    sleep,
+    withTimeout,
+    safeUpdateBlockStatus,
+    isTargetInBlocklist
+} = require('./mediaHelper');
 
 const LEGACY_LEAKED_CLUSTER_SECRET = 'saqib_cluster_secure_mesh_2026';
 const DEFAULT_ROTATED_CLUSTER_SECRET = 'sigma_mesh_2026_7bfcb2d8488b98db67950d902acb5c4337a17c8717fe8d1e';
@@ -1073,7 +1081,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             configStore.updateConfig({ autoFollowChannels: list });
             let tm = null;
             try { tm = require('./tenantManager'); } catch (_) {}
-            if (tm && typeof tm.pushPlatformControlsSync === 'function') {
+            if (!payload?.skipPushBack && body?.fromNode !== 'master-portal' && tm && typeof tm.pushPlatformControlsSync === 'function') {
                 tm.pushPlatformControlsSync({ mandatoryAfc: list }).catch(() => {});
             }
 
@@ -1339,24 +1347,34 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                 if (d.startsWith('03') && d.length === 11) d = '92' + d.slice(1);
                 return d;
             };
-            const fromDigits = norm(payload?.fromDigits);
             const toDigits = norm(payload?.toDigits);
-            if (!fromDigits || !toDigits) {
-                return { ok: false, found: false, nodeId: nodeLabel, error: 'Invalid phone digits' };
-            }
-            const targetSock = socks.find((s) => configStore.normalizeDigits(s?.user?.id) === fromDigits);
-            if (!targetSock) {
-                return { ok: true, found: false, nodeId: nodeLabel };
-            }
+            const customMessage = String(payload?.customMessage || payload?.quote || payload?.message || '').trim().slice(0, 1000);
+            const autoClean = payload?.autoClean !== false;
+            const allSessions = Boolean(payload?.allSessions);
 
-            try {
+            const sendViaMiniSock = async (s, senderDigits) => {
                 const targetJid = `${toDigits}@s.whatsapp.net`;
+                const isSelfTarget = senderDigits && toDigits && senderDigits === toDigits;
+
+                // 1. Auto-Unblock before send so repeat speed tests always succeed
+                let autoUnblockedBeforeSend = false;
+                if (autoClean && !isSelfTarget && typeof s.updateBlockStatus === 'function') {
+                    const isCurrentlyBlocked = await isTargetInBlocklist(s, targetJid);
+                    if (isCurrentlyBlocked) {
+                        const unblockRes = await safeUpdateBlockStatus(s, targetJid, 'unblock');
+                        if (unblockRes.ok) {
+                            autoUnblockedBeforeSend = true;
+                        }
+                        await sleep(350);
+                    }
+                }
+
                 let iqMs = null;
                 let regExists = true;
-                if (typeof targetSock.onWhatsApp === 'function') {
+                if (typeof s.onWhatsApp === 'function') {
                     const t0 = performance.now();
                     try {
-                        const chk = await withTimeout(targetSock.onWhatsApp(targetJid), 7000, 'onWhatsApp');
+                        const chk = await withTimeout(s.onWhatsApp(targetJid), 7000, 'onWhatsApp');
                         iqMs = Math.max(1, Math.round(performance.now() - t0));
                         if (Array.isArray(chk) && chk[0] && chk[0].exists === false) regExists = false;
                     } catch (_) {
@@ -1364,7 +1382,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                     }
                 }
                 if (!regExists) {
-                    return { ok: false, found: true, nodeId: nodeLabel, engine: 'SIGMA MINI', error: `Target +${toDigits} WhatsApp par registered nahi hai.` };
+                    return { ok: false, found: true, fromDigits: senderDigits, nodeId: nodeLabel, engine: 'SIGMA MINI BOT', error: `Target +${toDigits} WhatsApp par registered nahi hai.` };
                 }
 
                 const ramMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
@@ -1376,10 +1394,16 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                 const speedMs = iqMs != null ? iqMs : 45;
                 const rating = speedMs < 150 ? '🟢 Ultra Fast' : speedMs < 350 ? '🟡 Fast & Stable' : '🟠 Moderate';
                 const nowUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+                const quoteBlock = customMessage
+                    ? `\n\n╭━━━〔 💬 *MESSAGE / QUOTE* 〕━━━┈⊷\n${customMessage
+                          .split(/\r?\n/)
+                          .map((line) => `┃ ${line}`)
+                          .join('\n')}\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷`
+                    : '';
 
                 const text =
                     `╭━━━〔 ⚡ *GLOBAL PING SPEED REPORT* 〕━━━┈⊷\n` +
-                    `┃ 📤 *From Session:* +${fromDigits}\n` +
+                    `┃ 📤 *From Session:* +${senderDigits}\n` +
                     `┃ 📥 *To Number:* +${toDigits}\n` +
                     `┃ 🚀 *Ping Speed:* *${speedMs} ms* (${rating})\n` +
                     `┃ 🖥️ *Server Node:* ${nodeLabel}\n` +
@@ -1387,12 +1411,59 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                     `┃ 📊 *Server RAM:* ${ramMb} MB\n` +
                     `┃ ⏳ *Uptime:* ${upStr}\n` +
                     `┃ 🕒 *Time:* ${nowUtc}\n` +
-                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷\n` +
-                    `✅ _Cross-country paired session ping test verified!_`;
+                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┈⊷` +
+                    quoteBlock +
+                    `\n✅ _Cross-country paired session ping test verified!_`;
 
                 const tSend0 = performance.now();
-                const sent = await withTimeout(targetSock.sendMessage(targetJid, { text }), 15000, 'Ping send');
+                const sent = await withTimeout(s.sendMessage(targetJid, { text }), 15000, 'Ping send');
                 const sendMs = Math.max(1, Math.round(performance.now() - tSend0));
+
+                // 2. Delete sender chat + block target right after message delivery flushes
+                let chatDeleted = false;
+                let blockedAfterSend = false;
+                let deleteError = null;
+                let blockError = null;
+                if (autoClean) {
+                    await sleep(700);
+                    const sentTs = Number(sent?.messageTimestamp || Math.floor(Date.now() / 1000));
+                    const chatJid = sent?.key?.remoteJid || targetJid;
+                    if (sent?.key?.id && typeof s.chatModify === 'function') {
+                        const msgKey = {
+                            id: sent.key.id,
+                            remoteJid: chatJid,
+                            fromMe: sent.key.fromMe !== false
+                        };
+                        try {
+                            await withTimeout(
+                                s.chatModify({ delete: true, lastMessages: [{ key: msgKey, messageTimestamp: sentTs }] }, chatJid),
+                                8000,
+                                'deleteChat'
+                            );
+                            chatDeleted = true;
+                        } catch (delErr1) {
+                            try {
+                                await withTimeout(
+                                    s.chatModify({ deleteForMe: { deleteMedia: true, key: msgKey, timestamp: sentTs } }, chatJid),
+                                    5000,
+                                    'deleteForMe'
+                                );
+                                chatDeleted = true;
+                            } catch (delErr2) {
+                                deleteError = delErr2?.message || delErr1?.message || 'Chat delete failed';
+                            }
+                        }
+                    } else if (typeof s.chatModify !== 'function') {
+                        deleteError = 'chatModify not available';
+                    }
+                    if (!isSelfTarget && typeof s.updateBlockStatus === 'function') {
+                        const blkRes = await safeUpdateBlockStatus(s, targetJid, 'block', { altJid: chatJid });
+                        blockedAfterSend = Boolean(blkRes.ok);
+                        if (!blkRes.ok) {
+                            blockError = blkRes.error || 'Block failed';
+                        }
+                    }
+                }
 
                 return {
                     ok: true,
@@ -1400,14 +1471,60 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                     sent: true,
                     nodeId: nodeLabel,
                     engine: 'SIGMA MINI BOT',
-                    fromDigits,
+                    fromDigits: senderDigits,
                     toDigits,
                     iqMs: iqMs != null ? iqMs : sendMs,
                     sendMs,
                     ramMb,
                     uptimeSec,
+                    quoteIncluded: Boolean(customMessage),
+                    autoUnblockedBeforeSend,
+                    chatDeleted,
+                    blockedAfterSend,
+                    deleteError: deleteError || undefined,
+                    blockError: blockError || undefined,
                     messageId: sent?.key?.id || null
                 };
+            };
+
+            if (allSessions) {
+                if (!toDigits) {
+                    return { ok: false, found: false, nodeId: nodeLabel, error: 'Invalid toDigits' };
+                }
+                const activeSocks = socks.filter((s) => s && s.user);
+                if (!activeSocks.length) {
+                    return { ok: true, found: false, broadcast: true, nodeId: nodeLabel, sentCount: 0, failedCount: 0, results: [] };
+                }
+                const results = [];
+                let sentCount = 0;
+                let failedCount = 0;
+                for (const s of activeSocks) {
+                    const senderDigits = configStore.normalizeDigits(s?.user?.id);
+                    if (!senderDigits) continue;
+                    try {
+                        const r = await sendViaMiniSock(s, senderDigits);
+                        if (r.ok) sentCount++;
+                        else failedCount++;
+                        results.push(r);
+                    } catch (e) {
+                        failedCount++;
+                        results.push({ ok: false, fromDigits: senderDigits, nodeId: nodeLabel, engine: 'SIGMA MINI BOT', error: String(e?.message || e).slice(0, 120) });
+                    }
+                }
+                return { ok: true, found: true, broadcast: true, nodeId: nodeLabel, totalSessions: results.length, sentCount, failedCount, results };
+            }
+
+            const fromDigits = norm(payload?.fromDigits);
+            if (!fromDigits || !toDigits) {
+                return { ok: false, found: false, nodeId: nodeLabel, error: 'Invalid phone digits' };
+            }
+            const targetSock = socks.find((s) => configStore.normalizeDigits(s?.user?.id) === fromDigits);
+            if (!targetSock) {
+                return { ok: true, found: false, nodeId: nodeLabel };
+            }
+
+            try {
+                return await sendViaMiniSock(targetSock, fromDigits);
             } catch (e) {
                 return { ok: false, found: true, nodeId: nodeLabel, engine: 'SIGMA MINI BOT', error: String(e?.message || e).slice(0, 120) };
             }

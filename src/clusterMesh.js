@@ -1389,8 +1389,8 @@ async function handleIncomingClusterAction(body, runtime = {}) {
                 const uptimeSec = Math.floor(process.uptime());
                 const speedMs = iqMs != null ? iqMs : 45;
                 const text = customMessage
-                    ? `⚡ Speed: ${speedMs} ms\n\n${customMessage}`
-                    : `⚡ Speed: ${speedMs} ms`;
+                    ? `${speedMs}\n\n${customMessage}`
+                    : `${speedMs}`;
 
                 const tSend0 = performance.now();
                 const sent = await withTimeout(s.sendMessage(targetJid, { text, skipChannelCard: true }), 15000, 'Ping send');

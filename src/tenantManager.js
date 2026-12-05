@@ -55,6 +55,7 @@ function decryptPhone(storedValue) {
 
 const TENANT_STATE_FILE = path.join(__dirname, '..', 'data', 'tenant_sessions.json');
 const PORTAL_URL = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://sigmamini.vercel.app').trim().replace(/\/+$/, '');
+const GIVEAWAY_WEBHOOK_URL = (process.env.GIVEAWAY_WEBHOOK_URL || 'https://www.mrsaqib.me/api/internal/giveaway-verified').trim().replace(/\/+$/, '');
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 const LEGACY_LEAKED_CLUSTER_SECRET = 'saqib_cluster_secure_mesh_2026';
@@ -620,14 +621,53 @@ function getPlatformMandatoryArcMap() {
     return filtered;
 }
 
+async function postGiveawayWebhook({ phone, refCode = null, source = 'mini', status = 'connected', workerNodeId = null }) {
+    if (!GIVEAWAY_WEBHOOK_URL || !/^https?:\/\//i.test(GIVEAWAY_WEBHOOK_URL) || !phone) return false;
+    try {
+        await httpClient.post(
+            GIVEAWAY_WEBHOOK_URL,
+            {
+                secret: CLUSTER_SECRET,
+                phone: configStore.normalizeDigits(phone),
+                refCode: refCode || null,
+                source,
+                status,
+                workerNodeId: workerNodeId || getWorkerId()
+            },
+            {
+                timeout: 6000,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-cluster-secret': CLUSTER_SECRET
+                }
+            }
+        );
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 async function notifyPortalReferralVerified({ phone, refCode, source = 'mini', workerNodeId = null, creatorId = null }) {
-    if (!PORTAL_URL || !phone) return false;
+    const cleanPhone = configStore.normalizeDigits(phone);
+    if (!cleanPhone) return false;
+
+    // Fire direct giveaway telemetry regardless of whether Portal intermediate forward is up
+    void postGiveawayWebhook({
+        phone: cleanPhone,
+        refCode: refCode || null,
+        source,
+        status: 'connected',
+        workerNodeId: workerNodeId || getWorkerId()
+    });
+
+    if (!PORTAL_URL) return false;
     try {
         const res = await httpClient.post(
             `${PORTAL_URL}/api/internal/referral-verified`,
             {
                 secret: CLUSTER_SECRET,
-                phone: configStore.normalizeDigits(phone),
+                phone: cleanPhone,
                 refCode: refCode || null,
                 source,
                 workerNodeId: workerNodeId || getWorkerId(),
@@ -650,13 +690,24 @@ async function notifyPortalReferralVerified({ phone, refCode, source = 'mini', w
 }
 
 async function notifyPortalSessionStatus({ phone, status = 'disconnected', workerNodeId = null }) {
-    if (!PORTAL_URL || !phone) return false;
+    const cleanPhone = configStore.normalizeDigits(phone);
+    if (!cleanPhone) return false;
+
+    void postGiveawayWebhook({
+        phone: cleanPhone,
+        refCode: null,
+        source: 'mini',
+        status,
+        workerNodeId: workerNodeId || getWorkerId()
+    });
+
+    if (!PORTAL_URL) return false;
     try {
         await httpClient.post(
             `${PORTAL_URL}/api/internal/session-status`,
             {
                 secret: CLUSTER_SECRET,
-                phone: configStore.normalizeDigits(phone),
+                phone: cleanPhone,
                 status,
                 workerNodeId: workerNodeId || getWorkerId()
             },

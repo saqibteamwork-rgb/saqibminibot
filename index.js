@@ -1604,10 +1604,10 @@ async function pingPublicKeepAlive(forceHeartbeat = false) {
         const activeSessions = getConnectedCount();
         const acceptingPairs = isAcceptingNewPairs();
         const stateChanged = activeSessions !== lastHeartbeatActiveCount || acceptingPairs !== lastHeartbeatAccepting;
-        const portalDue = now - lastPortalHeartbeatAt >= 20 * 60 * 1000;
+        const portalDue = now - lastPortalHeartbeatAt >= 45 * 60 * 1000;
 
-        // Send Portal heartbeat only on state change (min 15s cooldown) or every 20 minutes (cuts Vercel Fluid CPU by 75%+)
-        if ((forceHeartbeat && now - lastPortalHeartbeatAt >= 15000) || (stateChanged && now - lastPortalHeartbeatAt >= 15000) || portalDue) {
+        // Send Portal heartbeat only on state change (min 3m cooldown) or every 45 minutes to protect Vercel Free Tier limits
+        if ((forceHeartbeat && now - lastPortalHeartbeatAt >= 180000) || (stateChanged && now - lastPortalHeartbeatAt >= 180000) || portalDue) {
             lastPortalHeartbeatAt = now;
             lastHeartbeatActiveCount = activeSessions;
             lastHeartbeatAccepting = acceptingPairs;

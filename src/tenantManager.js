@@ -661,7 +661,7 @@ async function notifyPortalReferralVerified({ phone, refCode, source = 'mini', w
         workerNodeId: workerNodeId || getWorkerId()
     });
 
-    if (!PORTAL_URL) return false;
+    if (!PORTAL_URL || (!refCode && !creatorId)) return false;
     try {
         const res = await httpClient.post(
             `${PORTAL_URL}/api/internal/referral-verified`,
@@ -702,6 +702,12 @@ async function notifyPortalSessionStatus({ phone, status = 'disconnected', worke
     });
 
     if (!PORTAL_URL) return false;
+    // Skip Vercel session-status calls for non-tenant public pool sessions unless logged_out
+    // so 82 workers do not flood Vercel Function Invocations.
+    const meta = getSessionMeta(cleanPhone);
+    if (!meta?.creatorId && status !== 'logged_out') {
+        return false;
+    }
     try {
         await httpClient.post(
             `${PORTAL_URL}/api/internal/session-status`,

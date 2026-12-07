@@ -1150,26 +1150,19 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             scheduleSessionBackup(session);
         };
 
-        if (pairingNumber) {
-            tenantManager.setSessionToggle(session.id, { companionMode: 'android' });
-        }
-        const useAndroidCompanion = Boolean(
-            (pairingNumber || tenantManager.getSessionMeta(session.id)?.toggles?.companionMode === 'android') &&
-            typeof Browsers.androidPhone === 'function'
-        );
-        const liveVersion = useAndroidCompanion ? null : await getLatestWaVersion();
+        const liveVersion = await getLatestWaVersion();
 
-        console.log(`🚀 [Baileys] Booting session "${session.id}" (${useAndroidCompanion ? 'AndroidPhone rc18' : `WA v${liveVersion.join('.')}`})...`);
+        console.log(`🚀 [Baileys] Booting session "${session.id}" (WA v${liveVersion.join('.')})...`);
 
         const sock = makeWASocket({
-            ...(liveVersion ? { version: liveVersion } : {}),
+            version: liveVersion,
             auth: {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, silentLogger, boundedSignalCache)
             },
             printQRInTerminal: false,
             logger: silentLogger,
-            browser: useAndroidCompanion ? Browsers.androidPhone('Chrome') : Browsers.ubuntu('Chrome'),
+            browser: Browsers.ubuntu('Chrome'),
             syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,
@@ -1372,10 +1365,6 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                         if (!isServerShuttingDown && !session.isConnected) initSession(session.id).catch(() => {});
                     }, waitMs);
                 } else {
-                    if (statusCode === 516 && tenantManager.getSessionMeta(session.id)?.toggles?.companionMode === 'android') {
-                        tenantManager.setSessionToggle(session.id, { companionMode: 'chrome' });
-                        console.warn(`⚠️ [516 Fallback ${session.id}] Switching from AndroidPhone to Chrome mode on retry...`);
-                    }
                     session.consecutive401Count = 0;
                     session.consecutive403Count = 0;
                     session.consecutive405Count = 0;

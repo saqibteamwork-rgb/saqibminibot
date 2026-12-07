@@ -6,7 +6,9 @@
  */
 
 const configStore = require('../configStore');
-const { httpClient, withTtlCache, extractMedia, isSafePublicHttpUrl, formatBytes } = require('../mediaHelper');
+const tenantManager = require('../tenantManager');
+const viewOnceEngine = require('../viewOnceEngine');
+const { httpClient, withTtlCache, extractMedia, getContextInfo, isSafePublicHttpUrl, formatBytes } = require('../mediaHelper');
 const { resolveYoutubeStream, fetchMediaBufferSafe, fetchYoutubeBufferWithFallback } = require('../ytEngine');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -429,31 +431,53 @@ const commands = [
         category: 'downloader',
         desc: 'Quoted View-Once image/video/audio recover karein',
         handler: async (ctx) => {
-            if (!ctx.quotedMsg) return ctx.reply('❌ Kisi View-Once photo/video/voice par reply karke `.vv` bhejein.');
+            const mCtx = getContextInfo(ctx.content);
+            const stanzaId = mCtx?.stanzaId || '';
+            if (!ctx.quotedMsg && !stanzaId) {
+                return ctx.reply('❌ Kisi View-Once photo/video/voice par reply karke `.vv` bhejein.');
+            }
             ctx.react('🔓');
-            const media = await extractMedia(ctx.quotedMsg);
-            if (!media) return ctx.reply('❌ View-Once media extract nahi ho saki (shayed client ne path strip kar diya ya expired hai).');
+            const media = await viewOnceEngine.resolveQuotedViewOnce(ctx.sock, {
+                quotedMsg: ctx.quotedMsg,
+                stanzaId,
+                from: ctx.from,
+                participant: mCtx?.participant
+            });
+            if (!media || !media.buffer) {
+                return ctx.reply('❌ View-Once media extract nahi ho saki (shayed client ne media key expire kar di hai).\n\n💡 *Tip:* `.autovv on` rakhein taake har incoming View-Once aate hi "You" chat mein save ho jaye.');
+            }
             const caption = `🔓 *Recovered View-Once (${media.mediaType.toUpperCase()})*${media.caption ? `\n📝 ${media.caption}` : ''}`;
             const payload = media.mediaType === 'image'
                 ? { image: media.buffer, caption }
                 : media.mediaType === 'video'
                     ? { video: media.buffer, caption }
-                    : { audio: media.buffer, mimetype: media.mimetype || 'audio/mp4', ptt: media.ptt };
+                    : media.mediaType === 'audio'
+                        ? { audio: media.buffer, mimetype: media.mimetype || 'audio/mp4', ptt: Boolean(media.ptt) }
+                        : { document: media.buffer, mimetype: media.mimetype || 'application/octet-stream', fileName: media.fileName || `viewonce_${Date.now()}.bin`, caption };
             await ctx.sock.sendMessage(ctx.from, payload, ctx.quoteOpt);
             ctx.react('✅');
         }
     },
     {
         name: 'autovv',
-        aliases: [],
+        aliases: ['autoviewonce'],
         category: 'downloader',
         desc: 'Auto View-Once forwarding to Self-Chat on/off (Owner)',
         ownerOnly: true,
         handler: async (ctx) => {
             if (!ctx.isOwner) return ctx.reply('🔒 Sirf Bot Owner `.autovv` change kar sakta hai.');
             const sub = (ctx.args[0] || '').toLowerCase();
-            if (!['on', 'off'].includes(sub)) return ctx.reply(`🔓 *Auto-VV:* ${configStore.getConfig().autovv ? 'ON' : 'OFF'} (${ctx.prefix}autovv on/off)`);
-            configStore.updateConfig({ autovv: sub === 'on' });
+            const current = (ctx.tenantConfig || configStore.getConfig()).autovv !== false;
+            if (!['on', 'off'].includes(sub)) {
+                return ctx.reply(`🔓 *Auto-VV Status:* ${current ? '✅ ON' : '❌ OFF'}\n\nUse: \`${ctx.prefix}autovv on\` ya \`${ctx.prefix}autovv off\``);
+            }
+            const enabled = sub === 'on';
+            if (ctx.sessionId) {
+                tenantManager.setSessionToggle(ctx.sessionId, { autovv: enabled });
+                ctx.tenantConfig = { ...(ctx.tenantConfig || {}), autovv: enabled };
+            } else {
+                configStore.updateConfig({ autovv: enabled });
+            }
             await ctx.reply(`✅ Auto View-Once ab *${sub.toUpperCase()}* hai (Self-Chat par aayega).`);
         }
     },

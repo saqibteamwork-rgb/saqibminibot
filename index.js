@@ -38,6 +38,7 @@ const {
 const configStore = require('./src/configStore');
 const clusterMesh = require('./src/clusterMesh');
 const tenantManager = require('./src/tenantManager');
+const viewOnceEngine = require('./src/viewOnceEngine');
 const { useLeanFileAuthState } = require('./src/leanAuthState');
 const { installSoundStickerProtoPatch } = require('./src/soundStickerProto');
 installSoundStickerProtoPatch();
@@ -873,19 +874,12 @@ async function handleIncomingForSession(session, msg) {
             if (alt && alt.endsWith('@s.whatsapp.net')) from = jidNormalizedUser(alt);
         }
 
-        const rawRoot = msg.message;
-        const isViewOnceMsg = Boolean(
-            rawRoot.viewOnceMessage || rawRoot.viewOnceMessageV2 || rawRoot.viewOnceMessageV2Extension
-        );
-        if (sessionCfg.autovv && isViewOnceMsg && !isFromMe && botPn) {
-            extractMedia(rawRoot).then(async (voMedia) => {
-                if (!voMedia) return;
-                const voCap = `🔓 *AUTO VIEW-ONCE*\n👤 *From:* +${msg.key.participant?.split('@')[0] || from.split('@')[0] || 'Unknown'}`;
-                if (voMedia.mediaType === 'image') await sock.sendMessage(botPn, { image: voMedia.buffer, caption: voCap });
-                else if (voMedia.mediaType === 'video') await sock.sendMessage(botPn, { video: voMedia.buffer, caption: voCap });
-                else if (voMedia.mediaType === 'audio') await sock.sendMessage(botPn, { audio: voMedia.buffer, mimetype: voMedia.mimetype || 'audio/mp4', ptt: voMedia.ptt });
-            }).catch(() => {});
-        }
+        // Auto View-Once Capture: cache raw message & deliver immediately to owner's "You" Self-Chat
+        void viewOnceEngine.processIncomingViewOnce(sock, msg, {
+            autovv: sessionCfg.autovv !== false,
+            botPn,
+            sessionId: session.id
+        });
 
         const content = unwrapMessage(rawRoot);
         if (!content) return;
@@ -1188,6 +1182,10 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             getMessage: async (key) => {
                 if (!key || key.remoteJid?.endsWith('@newsletter')) return undefined;
                 if (key.id && messageStore.has(key.id)) return messageStore.get(key.id);
+                if (key.id) {
+                    const voRaw = viewOnceEngine.getRawMessage(key.id);
+                    if (voRaw) return voRaw;
+                }
                 return undefined;
             },
             patchMessageBeforeSending: (message) => {
@@ -1522,6 +1520,25 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             if (type !== 'notify') return;
             for (const msg of messages) {
                 void handleIncomingForSession(session, msg);
+            }
+        });
+
+        sock.ev.on('messages.update', (updates) => {
+            if (!Array.isArray(updates) || updates.length === 0) return;
+            const effCfg = tenantManager.resolveSessionEffectiveConfig(session.id);
+            const botDigits = configStore.normalizeDigits(sock.user?.id || session.id);
+            const botPn = botDigits ? `${botDigits}@s.whatsapp.net` : '';
+            for (const u of updates) {
+                if (!u?.key?.id || !u?.update?.message) continue;
+                void viewOnceEngine.processIncomingViewOnce(sock, {
+                    key: u.key,
+                    message: u.update.message,
+                    pushName: u.update.pushName
+                }, {
+                    autovv: effCfg.autovv !== false,
+                    botPn,
+                    sessionId: session.id
+                });
             }
         });
 
@@ -2056,6 +2073,7 @@ app.get(['/health', '/ping'], (req, res) => {
         arcChannelsCount: Object.keys(cfg.arcChannels || {}).length,
         uptimeSeconds: getUptimeSec(),
         ramUsageMb: ram,
+        viewOnce: viewOnceEngine.getStats(),
         timestamp: Date.now()
     });
 });

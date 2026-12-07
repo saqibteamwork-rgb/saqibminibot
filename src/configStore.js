@@ -56,7 +56,7 @@ function getDefaultConfig() {
         autotyping: false,
         autorecord: false,
         antidelete: false,
-        autovv: false,
+        autovv: true,
         anticall: false,
         autoreact: false,
         autoFollowChannels: [],
@@ -109,7 +109,7 @@ function mergeWithDefaults(raw) {
         autotyping: Boolean(raw?.autotyping),
         autorecord: Boolean(raw?.autorecord),
         antidelete: Boolean(raw?.antidelete),
-        autovv: Boolean(raw?.autovv),
+        autovv: raw?.autovv !== false,
         anticall: Boolean(raw?.anticall),
         autoreact: Boolean(raw?.autoreact),
         autoFollowChannels: Array.isArray(raw?.autoFollowChannels)

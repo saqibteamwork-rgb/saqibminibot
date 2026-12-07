@@ -16,7 +16,7 @@
   "author": "MR SAQIB",
   "license": "ISC",
   "dependencies": {
-    "@whiskeysockets/baileys": "^7.0.0-rc10",
+    "@whiskeysockets/baileys": "npm:@qadeerxd/baileys@7.0.0-rc18",
     "axios": "^1.7.9",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

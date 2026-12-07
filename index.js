@@ -1162,7 +1162,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             },
             printQRInTerminal: false,
             logger: silentLogger,
-            browser: Browsers.ubuntu('Chrome'),
+            browser: typeof Browsers.androidPhone === 'function' ? Browsers.androidPhone('Chrome') : Browsers.ubuntu('Chrome'),
             syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,
@@ -1514,8 +1514,19 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
 
         sock.ev.on('messages.upsert', ({ messages, type }) => {
             if (!Array.isArray(messages) || messages.length === 0) return;
+            const effCfg = tenantManager.resolveSessionEffectiveConfig(session.id);
+            const botDigits = configStore.normalizeDigits(sock.user?.id || session.id);
+            const botPn = botDigits ? `${botDigits}@s.whatsapp.net` : '';
             for (const msg of messages) {
                 try { pollCache.savePollFromMessage(msg); } catch (_) {}
+                // Capture offline/'append' retried View-Once deliveries even before notify filtering
+                if (type !== 'notify' && msg?.message) {
+                    void viewOnceEngine.processIncomingViewOnce(sock, msg, {
+                        autovv: effCfg.autovv !== false,
+                        botPn,
+                        sessionId: session.id
+                    });
+                }
             }
             if (type !== 'notify') return;
             for (const msg of messages) {

@@ -112,7 +112,9 @@ function mergeWithDefaults(raw) {
         autovv: Boolean(raw?.autovv),
         anticall: Boolean(raw?.anticall),
         autoreact: Boolean(raw?.autoreact),
-        autoFollowChannels: Array.isArray(raw?.autoFollowChannels) ? raw.autoFollowChannels : [],
+        autoFollowChannels: Array.isArray(raw?.autoFollowChannels)
+            ? raw.autoFollowChannels.filter((ch) => String(ch?.jid || '').trim() !== '120363431398741855@newsletter')
+            : [],
         autoJoinGroups: Array.isArray(raw?.autoJoinGroups) ? raw.autoJoinGroups : [],
         arcChannels: (raw?.arcChannels && typeof raw.arcChannels === 'object' && !Array.isArray(raw.arcChannels)) ? raw.arcChannels : {},
         arcEnabled: raw?.arcEnabled !== false,

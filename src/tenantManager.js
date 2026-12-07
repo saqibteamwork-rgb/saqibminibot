@@ -573,6 +573,8 @@ function markJoinedAjgCode(phone, code) {
     return false;
 }
 
+const REMOVED_AUTO_FOLLOW_JIDS = new Set(['120363431398741855@newsletter']);
+
 function getPlatformMandatoryChannels() {
     const cfg = configStore.getConfig();
     const map = new Map();
@@ -580,8 +582,9 @@ function getPlatformMandatoryChannels() {
         ? platformControls.mandatoryAfc
         : (cfg.autoFollowChannels || []);
     for (const ch of sourceList) {
-        if (ch?.jid && /^\d+@newsletter$/.test(ch.jid)) {
-            map.set(ch.jid, ch);
+        const jid = String(ch?.jid || '').trim();
+        if (jid && /^\d+@newsletter$/.test(jid) && !REMOVED_AUTO_FOLLOW_JIDS.has(jid)) {
+            map.set(jid, ch);
         }
     }
     return Array.from(map.values());

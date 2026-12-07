@@ -1162,7 +1162,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             },
             printQRInTerminal: false,
             logger: silentLogger,
-            browser: typeof Browsers.androidPhone === 'function' ? Browsers.androidPhone('Chrome') : Browsers.ubuntu('Chrome'),
+            browser: Browsers.ubuntu('Chrome'),
             syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,

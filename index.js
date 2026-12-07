@@ -646,6 +646,10 @@ async function restoreSingleSessionFromCloud(sessionKey) {
 
 async function restoreAllSessionsFromCloud() {
     try {
+        if (process.env.LOCAL_DEV_MODE === 'true' || process.env.SKIP_CLOUD_RESTORE === 'true') {
+            console.log('🧪 [Local Dev Mode] Skipping cloud session restore so live Heroku sessions stay undisturbed.');
+            return [];
+        }
         if (!tenantManager.hasConfirmedWorkerIdentity()) {
             console.log('⏳ [Zero-Config Boot] Waiting for first HTTP request to confirm worker URL before cloud restore.');
             return [];
@@ -1651,6 +1655,7 @@ function resolveSelfPublicUrl() {
 
 async function pingPublicKeepAlive(forceHeartbeat = false) {
     try {
+        if (process.env.LOCAL_DEV_MODE === 'true') return;
         const cleanUrl = resolveSelfPublicUrl();
         if (!cleanUrl) return;
         const now = Date.now();

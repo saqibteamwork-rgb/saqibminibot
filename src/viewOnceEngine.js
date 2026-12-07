@@ -60,6 +60,7 @@ const inFlightIds = new Set();
 
 const vvStats = {
     detected: 0,
+    unavailableStubs: 0,
     cached: 0,
     autoForwarded: 0,
     resolvedByCmd: 0,
@@ -288,7 +289,18 @@ function cleanupExpiredCache() {
  */
 async function processIncomingViewOnce(sock, msg, opts = {}) {
     try {
-        if (!msg?.message || !msg?.key?.id) return false;
+        const isUnavailableStub = Boolean(
+            msg?.key?.isViewOnce ||
+            (Array.isArray(msg?.messageStubParameters) && msg.messageStubParameters.includes('view_once_unavailable'))
+        );
+        if (!msg?.message) {
+            if (isUnavailableStub && msg?.key?.id) {
+                vvStats.unavailableStubs += 1;
+                vvStats.lastError = 'view_once_unavailable_fanout (WhatsApp withheld media from companion)';
+            }
+            return false;
+        }
+        if (!msg?.key?.id) return false;
         const msgId = msg.key.id;
 
         setBounded(rawStore, msgId, {

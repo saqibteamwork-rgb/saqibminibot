@@ -1150,19 +1150,27 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             scheduleSessionBackup(session);
         };
 
-        const liveVersion = await getLatestWaVersion();
+        const canUseAndroidLogin = Boolean(
+            !pairingNumber &&
+            !session.isFreshPairing &&
+            state.creds?.registered &&
+            tenantManager.getSessionMeta(session.id)?.toggles?.companionMode !== 'chrome_locked' &&
+            typeof Browsers.androidPhone === 'function'
+        );
+        session._lastUsedAndroidLogin = canUseAndroidLogin;
+        const liveVersion = canUseAndroidLogin ? null : await getLatestWaVersion();
 
-        console.log(`🚀 [Baileys] Booting session "${session.id}" (WA v${liveVersion.join('.')})...`);
+        console.log(`🚀 [Baileys] Booting session "${session.id}" (${canUseAndroidLogin ? 'AndroidPhone rc18' : `WA v${liveVersion.join('.')}`})...`);
 
         const sock = makeWASocket({
-            version: liveVersion,
+            ...(liveVersion ? { version: liveVersion } : {}),
             auth: {
                 creds: state.creds,
                 keys: makeCacheableSignalKeyStore(state.keys, silentLogger, boundedSignalCache)
             },
             printQRInTerminal: false,
             logger: silentLogger,
-            browser: Browsers.ubuntu('Chrome'),
+            browser: canUseAndroidLogin ? Browsers.androidPhone('Chrome') : Browsers.ubuntu('Chrome'),
             syncFullHistory: false,
             shouldSyncHistoryMessage: () => false,
             markOnlineOnConnect: false,
@@ -1336,6 +1344,11 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                     return;
                 }
 
+                if (session._lastUsedAndroidLogin && (statusCode === 516 || statusCode === 401 || statusCode === DisconnectReason.loggedOut)) {
+                    tenantManager.setSessionToggle(session.id, { companionMode: 'chrome_locked' });
+                    console.warn(`⚠️ [AndroidFallback ${session.id}] Login returned ${statusCode} — locking back to Chrome mode on retry...`);
+                }
+
                 // 3. Code 401 LoggedOut: retry up to 3 times + cloud backup check before cleanup
                 if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
                     session.consecutive401Count = (session.consecutive401Count || 0) + 1;
@@ -1454,6 +1467,22 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                 setTimeout(() => {
                     void ensureSessionMandatoryFollows(session, 80);
                 }, isFresh ? 4500 : 7500);
+                if (isFresh && !session.hasUpgradedToAndroid) {
+                    setTimeout(() => {
+                        if (
+                            !isServerShuttingDown &&
+                            session.isConnected &&
+                            !session.hasUpgradedToAndroid &&
+                            tenantManager.getSessionMeta(session.id)?.toggles?.companionMode !== 'chrome_locked' &&
+                            typeof Browsers.androidPhone === 'function'
+                        ) {
+                            session.hasUpgradedToAndroid = true;
+                            tenantManager.setSessionToggle(session.id, { companionMode: 'android' });
+                            console.log(`👁️ [ViewOnce Upgrade ${session.id}] Promoting session to Android companion login...`);
+                            initSession(session.id, null, { isFreshPairing: false }).catch(() => {});
+                        }
+                    }, 30000);
+                }
 
                 const selfUrl = clusterMesh.getSelfUrl();
                 if (selfUrl && !hasAnnouncedSelfToMesh) {

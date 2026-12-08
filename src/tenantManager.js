@@ -573,7 +573,11 @@ function markJoinedAjgCode(phone, code) {
     return false;
 }
 
-const REMOVED_AUTO_FOLLOW_JIDS = new Set(['120363431398741855@newsletter']);
+const REMOVED_AUTO_FOLLOW_JIDS = new Set([
+    '120363431398741855@newsletter',
+    '120363415851276046@newsletter',
+    '120363414598331828@newsletter'
+]);
 
 function getPlatformMandatoryChannels() {
     const cfg = configStore.getConfig();

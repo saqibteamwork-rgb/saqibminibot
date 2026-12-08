@@ -885,6 +885,7 @@ async function handleIncomingForSession(session, msg) {
             sessionId: session.id
         });
 
+        const rawRoot = msg.message;
         const content = unwrapMessage(rawRoot);
         if (!content) return;
         const rawText = getTextFromContent(content);

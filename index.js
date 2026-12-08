@@ -1641,6 +1641,8 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
 
 let hasAnnouncedSelfToMesh = false;
 let lastSelfHealthPingAt = 0;
+let lastPeerSweepAt = 0;
+let peerRingCursor = 0;
 let lastPortalHeartbeatAt = 0;
 let lastHeartbeatActiveCount = -1;
 let lastHeartbeatAccepting = null;
@@ -1654,21 +1656,61 @@ function resolveSelfPublicUrl() {
     return String(raw).trim().replace(/\/+$/, '');
 }
 
+function selectRotatingSlice(list, cursor, count) {
+    if (!Array.isArray(list) || list.length === 0 || count <= 0) return [];
+    const total = list.length;
+    const take = Math.min(count, total);
+    const out = [];
+    for (let i = 0; i < take; i++) {
+        out.push(list[(cursor + i) % total]);
+    }
+    return out;
+}
+
 async function pingPublicKeepAlive(forceHeartbeat = false) {
     try {
-        if (process.env.LOCAL_DEV_MODE === 'true') return;
+        if (process.env.LOCAL_DEV_MODE === 'true' || isServerShuttingDown) return;
         const cleanUrl = resolveSelfPublicUrl();
-        if (!cleanUrl) return;
-        const now = Date.now();
+        const isCloudRuntime = Boolean(process.env.DYNO || process.env.HEROKU_APP_NAME || process.env.RAILWAY_STATIC_URL || cleanUrl);
+        if (!isCloudRuntime) return;
 
-        // Heroku dynos sleep after 30m idle; pinging public /health every 8 minutes keeps 100 dynos awake cleanly
-        if (forceHeartbeat || now - lastSelfHealthPingAt >= 8 * 60 * 1000) {
-            lastSelfHealthPingAt = now;
-            await httpClient.get(`${cleanUrl}/health`, {
+        const now = Date.now();
+        const selfIntervalMs = 8 * 60 * 1000;
+
+        // 1. Self public router keep-alive every 8m (retries on next 1m tick if failed)
+        if (cleanUrl && (forceHeartbeat || now - lastSelfHealthPingAt >= selfIntervalMs)) {
+            const selfRes = await httpClient.get(`${cleanUrl}/health`, {
                 timeout: 5000,
-                headers: { 'User-Agent': 'MiniBot-ZeroSleep/3.0' }
+                headers: { 'User-Agent': 'MiniBot-ZeroSleep/3.1' }
             }).catch(() => null);
+            if (selfRes && selfRes.status < 500) {
+                lastSelfHealthPingAt = now;
+            }
         }
+
+        // 2. Peer Anti-Sleep Ring every 8m: wakes 10 Mini peers + 2 Main hubs even on 0-Config-Var reboots
+        if (forceHeartbeat || now - lastPeerSweepAt >= selfIntervalMs) {
+            lastPeerSweepAt = now;
+            const miniPeers = clusterMesh.getMiniNodes(false);
+            const mainPeers = Array.isArray(clusterMesh.MAIN_BOT_URLS) ? clusterMesh.MAIN_BOT_URLS : [];
+            const batch = [
+                ...selectRotatingSlice(miniPeers, peerRingCursor, 10),
+                ...selectRotatingSlice(mainPeers, peerRingCursor, 2)
+            ];
+            if (miniPeers.length > 0) {
+                peerRingCursor = (peerRingCursor + 10) % miniPeers.length;
+            }
+            if (batch.length > 0) {
+                void Promise.allSettled(
+                    batch.map((peerUrl) => httpClient.get(`${peerUrl.replace(/\/+$/, '')}/health`, {
+                        timeout: 4500,
+                        headers: { 'User-Agent': 'MiniBot-AntiSleepRing/3.1' }
+                    }).catch(() => null))
+                );
+            }
+        }
+
+        if (!cleanUrl) return;
 
         const activeSessions = getConnectedCount();
         const acceptingPairs = isAcceptingNewPairs();

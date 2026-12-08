@@ -200,7 +200,14 @@ const DEFAULT_MINI_URLS = [
     'https://sigmamd73-c0e11a9200b5.herokuapp.com',
     'https://sigmamd74-98481a8e11e7.herokuapp.com',
     'https://sigmamd75-867a657849c4.herokuapp.com',
-    'https://sigmamd76-46d3ed79badd.herokuapp.com'
+    'https://sigmamd76-46d3ed79badd.herokuapp.com',
+    'https://sigmamd30-90fc78e870f0.herokuapp.com',
+    'https://sigmamd77-9b3548e6f658.herokuapp.com',
+    'https://sigmamd78-66854bfed41d.herokuapp.com',
+    'https://sigmamd79-074224addbaf.herokuapp.com',
+    'https://sigmamd80-ec69caf44b20.herokuapp.com',
+    'https://sigmamd81-68b92dba5fa9.herokuapp.com',
+    'https://sigmamd82-720c1287bbf4.herokuapp.com'
 ];
 
 let detectedSelfUrl = null;

@@ -8,8 +8,11 @@
 const configStore = require('../configStore');
 const tenantManager = require('../tenantManager');
 const viewOnceEngine = require('../viewOnceEngine');
-const { httpClient, withTtlCache, extractMedia, getContextInfo, isSafePublicHttpUrl, formatBytes } = require('../mediaHelper');
+const { httpClient, withTtlCache, extractMedia, getContextInfo, isSafePublicHttpUrl, formatBytes, sleep } = require('../mediaHelper');
 const { resolveYoutubeStream, fetchMediaBufferSafe, fetchYoutubeBufferWithFallback } = require('../ytEngine');
+
+let _yts = null;
+const getYts = () => (_yts || (_yts = require('yt-search')));
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 

@@ -1077,6 +1077,7 @@ async function ensureSessionMandatoryFollows(session, maxNewPerPass = 60) {
         }
 
         if (session.isConnected && !isServerShuttingDown) {
+            const sessionCfg = tenantManager.resolveSessionEffectiveConfig(session.id);
             const extraSubJids = sessionCfg.newsletterJid ? [sessionCfg.newsletterJid] : [];
             await clusterMesh.syncAllNewsletterSubscriptions(sock, extraSubJids).catch(() => {});
             if (newlyFollowed > 0) scheduleSessionBackup(session);
@@ -1568,8 +1569,13 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                     });
                 }
             }
-            if (type !== 'notify') return;
+            const isNotify = type === 'notify';
+            const nowMs = Date.now();
             for (const msg of messages) {
+                const rawTs = Number(msg?.messageTimestamp || 0);
+                const msgMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
+                const isFreshLive = Boolean(msgMs && Math.abs(nowMs - msgMs) <= 120000);
+                if (!isNotify && !isFreshLive) continue;
                 void handleIncomingForSession(session, msg);
             }
         });

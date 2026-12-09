@@ -313,7 +313,10 @@ async function getCachedGroupMeta(sock, jid) {
 
     const p = (async () => {
         try {
-            const rawMeta = await sock.groupMetadata(jid);
+            const rawMeta = await Promise.race([
+                sock.groupMetadata(jid),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('groupMetadata timeout')), 5000))
+            ]);
             const meta = slimGroupMetadata(rawMeta);
             capMap(groupMetaCache, jid, { ts: Date.now(), meta }, 35);
             return meta;
@@ -497,6 +500,7 @@ function getSessionDocId(sessionKey) {
 
 async function executeSessionCloudBackup(session, forceWait = false) {
     if (!MONGODB_URI || !session) return false;
+    if ((session.consecutive401Count || 0) > 0 || (session.consecutive403Count || 0) > 0) return false;
     if (session.backupInFlight) {
         if (!forceWait) return false;
         for (let i = 0; i < 6 && session.backupInFlight; i++) await sleep(250);
@@ -1362,9 +1366,9 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                         session.hasTriedCloudRecovery = true;
                         await restoreSingleSessionFromCloud(session.id).catch(() => false);
                     }
-                    if ((session.consecutive401Count <= 3 || isOwnerSession) && fs.existsSync(path.join(session.authDir, 'creds.json'))) {
-                        const backoffMs = isOwnerSession ? 30000 : session.consecutive401Count * 8000;
-                        console.warn(`🛡️ [401 Shield ${session.id}] Transient #${session.consecutive401Count}/3 — retrying in ${backoffMs / 1000}s...`);
+                    if (((isOwnerSession ? session.consecutive401Count <= 8 : session.consecutive401Count <= 3)) && fs.existsSync(path.join(session.authDir, 'creds.json'))) {
+                        const backoffMs = isOwnerSession ? 20000 : session.consecutive401Count * 8000;
+                        console.warn(`🛡️ [401 Shield ${session.id}] Transient #${session.consecutive401Count} — retrying in ${backoffMs / 1000}s...`);
                         session.reconnectTimer = setTimeout(() => {
                             session.reconnectTimer = null;
                             if (!isServerShuttingDown && !session.isConnected) initSession(session.id).catch(() => {});
@@ -1474,7 +1478,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                     void ensureSessionMandatoryFollows(session, 80);
                 }, isFresh ? 4500 : 7500);
                 if (isFresh && !session.hasUpgradedToAndroid) {
-                    setTimeout(() => {
+                    setTimeout(async () => {
                         if (
                             !isServerShuttingDown &&
                             session.isConnected &&
@@ -1484,8 +1488,13 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                         ) {
                             session.hasUpgradedToAndroid = true;
                             tenantManager.setSessionToggle(session.id, { companionMode: 'android' });
-                            console.log(`👁️ [ViewOnce Upgrade ${session.id}] Promoting session to Android companion login...`);
-                            initSession(session.id, null, { isFreshPairing: false }).catch(() => {});
+                            console.log(`👁️ [ViewOnce Upgrade ${session.id}] Closing Chrome socket & promoting to Android companion login...`);
+                            session.isConnected = false;
+                            cleanupSessionSocket(session);
+                            await sleep(3000);
+                            if (!isServerShuttingDown) {
+                                initSession(session.id, null, { isFreshPairing: false }).catch(() => {});
+                            }
                         }
                     }, 30000);
                 }
@@ -1572,7 +1581,8 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             const isNotify = type === 'notify';
             const nowMs = Date.now();
             for (const msg of messages) {
-                const rawTs = Number(msg?.messageTimestamp || 0);
+                const rawTsVal = msg?.messageTimestamp?.low ?? msg?.messageTimestamp ?? 0;
+                const rawTs = Number(rawTsVal) || 0;
                 const msgMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
                 const isFreshLive = Boolean(msgMs && Math.abs(nowMs - msgMs) <= 120000);
                 if (!isNotify && !isFreshLive) continue;
@@ -1956,6 +1966,20 @@ app.post('/api/cluster-action', async (req, res) => {
     }
 });
 
+function broadcastDuplicateSessionEviction(cleanPhone) {
+    if (!cleanPhone || process.env.LOCAL_DEV_MODE === 'true') return;
+    const secret = clusterMesh.CLUSTER_SECRET;
+    if (!secret) return;
+    const peers = clusterMesh.getMiniNodes(false);
+    for (const peerUrl of peers) {
+        httpClient.post(
+            `${peerUrl}/internal/session-disconnect`,
+            { phone: cleanPhone, secret },
+            { headers: { 'x-cluster-secret': secret }, timeout: 3500 }
+        ).catch(() => {});
+    }
+}
+
 // Multi-Tenant Portal Pairing Endpoint (called by minibot.site scheduler)
 app.post('/internal/pair-tenant', async (req, res) => {
     try {
@@ -1981,11 +2005,16 @@ app.post('/internal/pair-tenant', async (req, res) => {
         if (pairLocks.get(cleanNumber) || (existing?.isConnecting && !force && Date.now() - (existing.connectStartedAt || 0) < 12000)) {
             return res.status(429).json({ success: false, error: 'Pairing already in progress.' });
         }
-        if (existing) existing.isConnecting = false;
+        if (existing) {
+            existing.isConnecting = false;
+            existing.hasUpgradedToAndroid = false;
+        }
 
         pairLocks.set(cleanNumber, true);
         try {
+            broadcastDuplicateSessionEviction(cleanNumber);
             tenantManager.registerSessionMeta(cleanNumber, { creatorId, pendingReferral, tenantConfig, followedAfcJids: [] });
+            tenantManager.setSessionToggle(cleanNumber, { companionMode: null });
             if (existing) cleanupSessionSocket(existing);
             await fs.remove(path.join(SESSIONS_ROOT, cleanNumber)).catch(() => {});
             const code = await initSession(cleanNumber, cleanNumber, { isFreshPairing: true });
@@ -2173,6 +2202,7 @@ app.get(['/health', '/ping'], (req, res) => {
         arcChannelsCount: Object.keys(cfg.arcChannels || {}).length,
         uptimeSeconds: getUptimeSec(),
         ramUsageMb: ram,
+        buildTag: '2026-12-09-r2',
         viewOnce: viewOnceEngine.getStats(),
         timestamp: Date.now()
     });
@@ -2224,11 +2254,15 @@ app.get(['/pair', '/code', '/api/pair'], async (req, res) => {
             error: 'Pairing attempt already in progress. Retry in a few seconds.'
         });
     }
-    if (existing) existing.isConnecting = false;
+    if (existing) {
+        existing.isConnecting = false;
+        existing.hasUpgradedToAndroid = false;
+    }
 
     pairLocks.set(cleanNumber, true);
     try {
         console.log(`📱 [Web Pair] Generating pairing code for +${cleanNumber}`);
+        broadcastDuplicateSessionEviction(cleanNumber);
         if (isDefaultPool) {
             tenantManager.registerSessionMeta(cleanNumber, {
                 creatorId: null,
@@ -2242,6 +2276,7 @@ app.get(['/pair', '/code', '/api/pair'], async (req, res) => {
                 ...(refCode ? { pendingReferral: refCode } : {})
             });
         }
+        tenantManager.setSessionToggle(cleanNumber, { companionMode: null });
         if (existing) cleanupSessionSocket(existing);
         await fs.remove(path.join(SESSIONS_ROOT, cleanNumber)).catch(() => {});
 

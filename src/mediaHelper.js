@@ -121,7 +121,10 @@ function getTextFromContent(content) {
         content.videoMessage?.caption ||
         content.documentMessage?.caption ||
         content.buttonsResponseMessage?.selectedDisplayText ||
+        content.buttonsResponseMessage?.selectedButtonId ||
+        content.templateButtonReplyMessage?.selectedDisplayText ||
         content.listResponseMessage?.title ||
+        content.listResponseMessage?.singleSelectReply?.selectedRowId ||
         ''
     ).trim();
 }

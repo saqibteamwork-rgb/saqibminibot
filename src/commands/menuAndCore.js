@@ -96,7 +96,7 @@ async function requestMainBotPair(number, customCode = '') {
     let lastData = null;
     for (const url of candidates) {
         try {
-            const res = await httpClient.get(url, { timeout: 24000, validateStatus: () => true });
+            const res = await httpClient.get(url, { timeout: 6000, validateStatus: () => true });
             if (res.data && typeof res.data === 'object') {
                 lastData = res.data;
                 if (res.data.code || res.data.pairingCode || res.data.status === 'already_connected' || res.data.status === 'connection_in_progress' || res.status === 400) {
@@ -114,36 +114,44 @@ async function requestMainBotPair(number, customCode = '') {
 
 async function requestMiniBotPair(number, allowForce = false) {
     const cfg = configStore.getConfig();
-    const miniBase = String(cfg.miniPairUrl || 'https://sigmamini.vercel.app').replace(/\/+$/, '');
+    const rawBase = String(cfg.miniPairUrl || '').trim();
+    const miniBase = (!rawBase || /sigmamini(bot)?\.vercel\.app/i.test(rawBase) ? 'https://www.botmd.site' : rawBase).replace(/\/+$/, '');
     const forceQ = allowForce ? '&force=true' : '';
     const urls = [];
 
-    if (!allowForce) {
-        const freeNode = await clusterMesh.pickAvailableMiniBotNode(false).catch(() => null);
-        if (freeNode) {
-            urls.push(`${freeNode}/pair?number=${encodeURIComponent(number)}`);
-        }
-    }
+    // 1. Try the active portal scheduler first (routes across all healthy live workers in <1.5s)
     urls.push(`${miniBase}/api/pair?number=${encodeURIComponent(number)}${forceQ}`);
-    for (const nodeUrl of clusterMesh.getMiniNodes(false)) {
+
+    // 2. Fallback to best probed Mini Bot worker directly (prefers updated buildTag dynos)
+    const freeNode = await clusterMesh.pickAvailableMiniBotNode(true).catch(() => null);
+    if (freeNode) {
+        const ep = `${freeNode}/pair?number=${encodeURIComponent(number)}${forceQ}`;
+        if (!urls.includes(ep)) urls.push(ep);
+    }
+
+    // 3. Try up to 6 direct fallback workers (never stall across 81 nodes sequentially)
+    for (const nodeUrl of clusterMesh.getMiniNodes(true)) {
         const ep = `${nodeUrl}/pair?number=${encodeURIComponent(number)}${forceQ}`;
         if (!urls.includes(ep)) urls.push(ep);
+        if (urls.length >= 8) break;
     }
 
     let lastErr = null;
     let lastConflict = null;
     for (const url of urls) {
         try {
-            const res = await httpClient.get(url, { timeout: 22000, validateStatus: () => true });
+            const res = await httpClient.get(url, { timeout: 20000, validateStatus: () => true });
             if (res.data && typeof res.data === 'object') {
                 if (res.status === 409) {
                     lastConflict = { httpStatus: 409, data: res.data, source: url };
                     continue;
                 }
-                if (res.status !== 502 && res.status !== 503 && res.status !== 504) {
+                if (res.status < 500 && res.status !== 402) {
                     return { httpStatus: res.status, data: res.data, source: url };
                 }
                 lastErr = new Error(res.data.error || `HTTP ${res.status}`);
+            } else {
+                lastErr = new Error(`HTTP ${res.status}`);
             }
         } catch (e) {
             lastErr = e;
@@ -293,7 +301,7 @@ async function sendInteractiveSelectMenu(ctx) {
         `▸ *${prefix}menu <category>* ya neeche dropdown se select karein\n` +
         `▸ *${prefix}allmenu* — View all ${total} commands`;
 
-    const portalUrl = cfg.miniPairUrl || 'https://sigmamini.vercel.app';
+    const portalUrl = cfg.miniPairUrl || 'https://www.botmd.site';
     const buttons = [
         {
             name: 'single_select',
@@ -465,7 +473,7 @@ const commands = [
                         mediaType: 1,
                         renderLargerThumbnail: true,
                         thumbnail: getMenuImageBuffer() || undefined,
-                        sourceUrl: cfg.miniPairUrl || 'https://sigmamini.vercel.app'
+                        sourceUrl: cfg.miniPairUrl || 'https://www.botmd.site'
                     }
                 };
                 return await ctx.sock.sendMessage(ctx.from, { text: fullText, contextInfo: adCtx }, ctx.quoteOpt);
@@ -513,7 +521,7 @@ const commands = [
                     mediaType: 1,
                     renderLargerThumbnail: true,
                     thumbnail: getMenuImageBuffer() || undefined,
-                    sourceUrl: cfg.miniPairUrl || 'https://sigmamini.vercel.app'
+                    sourceUrl: cfg.miniPairUrl || 'https://www.botmd.site'
                 }
             };
             await ctx.sock.sendMessage(ctx.from, { text: fullText, contextInfo: adCtx }, ctx.quoteOpt);
@@ -605,7 +613,7 @@ const commands = [
                 `• *Uptime:* ${formatUptime(ctx.runtime.getUptimeSec())}\n` +
                 `• *RAM:* ${ctx.runtime.getMemoryUsageMb()} MB / 512 MB\n` +
                 `• *Commands Ready:* ${ctx.registry.getAllCommands().length}+\n` +
-                `• *Mini Bot Pair:* ${cfg.miniPairUrl || 'https://sigmamini.vercel.app'}\n` +
+                `• *Mini Bot Pair:* ${cfg.miniPairUrl || 'https://www.botmd.site'}\n` +
                 `• *Main Bot Pair:* ${cfg.mainPairUrl || 'https://mrsaqib.me/pair'}`
             );
         }
@@ -726,7 +734,7 @@ const commands = [
         handler: async (ctx) => {
             const { number, hasForce } = await resolvePairRequestTarget(ctx);
             const cfg = configStore.getConfig();
-            const miniWeb = cfg.miniPairUrl || 'https://sigmamini.vercel.app';
+            const miniWeb = cfg.miniPairUrl || 'https://www.botmd.site';
             if (!number) {
                 return ctx.reply(
                     `🤖 *MINI BOT PAIRING (${ctx.prefix}pair)*\n\n` +

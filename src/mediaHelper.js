@@ -796,7 +796,7 @@ function resolveReplyChatJid(sock, from) {
 function buildPairLinksCard(cfg) {
     const botName = cfg?.botName || 'SIGMA MD';
     const ownerName = cfg?.ownerName || 'MR SAQIB';
-    const miniPair = cfg?.miniPairUrl || 'https://sigmamini.vercel.app';
+    const miniPair = cfg?.miniPairUrl || 'https://www.botmd.site';
     const mainPair = cfg?.mainPairUrl || 'https://mrsaqib.me/pair';
 
     return (

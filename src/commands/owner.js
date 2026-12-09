@@ -45,7 +45,7 @@ function isPlatformMaster(ctx) {
 
 async function denyTenantGlobalEdit(ctx) {
     const u = ctx.tenantConfig?.username;
-    const basePortal = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://sigmamini.vercel.app').trim().replace(/\/+$/, '');
+    const basePortal = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://www.botmd.site').trim().replace(/\/+$/, '');
     const panelHint = u ? `\n🌐 Admin Panel: ${basePortal}/admin${u}` : '';
     return await ctx.reply(`🔒 *Hosted Bot Guard:* Apna Bot Name, DP ya Channel change karne ke liye Web Admin Dashboard use karein.${panelHint}`);
 }
@@ -107,7 +107,7 @@ const commands = [
                     ? `┃ 📱 ${toSansBold('Owner Number')}: *${formattedPhone}*\n` +
                       `┃ 💬 ${toSansBold('WhatsApp')}: https://wa.me/${ownerDigits}\n`
                     : `┃ 🌐 ${toSansBold('Official Site')}: https://mrsaqib.me\n` +
-                      `┃ ⚡ ${toSansBold('Bot Portal')}: https://sigmamini.vercel.app\n`) +
+                      `┃ ⚡ ${toSansBold('Bot Portal')}: https://www.botmd.site\n`) +
                 `┃ 📢 ${toSansBold('Channel')}: ${cfg.channelLink || 'https://whatsapp.com/channel/0029VbDzLTD1iUxe8Hsv1D0M'}\n` +
                 (!cfg.creatorId ? `┃ 📍 ${toSansBold('Location')}: _Faisalabad, Pakistan_\n` : '') +
                 (!cfg.creatorId ? `┃ 💻 ${toSansBold('Role')}: _Cyber Security & Full-Stack Dev_\n` : '') +

@@ -54,7 +54,7 @@ function decryptPhone(storedValue) {
 }
 
 const TENANT_STATE_FILE = path.join(__dirname, '..', 'data', 'tenant_sessions.json');
-const PORTAL_URL = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://sigmamini.vercel.app').trim().replace(/\/+$/, '');
+const PORTAL_URL = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://www.botmd.site').trim().replace(/\/+$/, '');
 const GIVEAWAY_WEBHOOK_URL = (process.env.GIVEAWAY_WEBHOOK_URL || 'https://www.mrsaqib.me/api/internal/giveaway-verified').trim().replace(/\/+$/, '');
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();

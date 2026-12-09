@@ -471,12 +471,15 @@ async function pickAvailableMiniBotNode(allowConnectedFallback = true) {
             const max = typeof d.maxSessions === 'number' ? d.maxSessions : 40;
             const ram = typeof d.ramUsageMb === 'number' ? d.ramUsageMb : 0;
             const accepting = d.acceptingPairs !== undefined ? Boolean(d.acceptingPairs) : (active < max && ram < 465);
-            return { url, online: true, active, max, ram, accepting, connected: Boolean(d.connected) };
+            const hasBuildTag = Boolean(d.buildTag);
+            return { url, online: true, active, max, ram, accepting, connected: Boolean(d.connected), hasBuildTag };
         } catch (_) {
             return null;
         }
     }));
-    const online = probes.filter(Boolean).sort((a, b) => (a.active - b.active) || (a.ram - b.ram));
+    const online = probes.filter(Boolean).sort((a, b) =>
+        (Number(b.hasBuildTag) - Number(a.hasBuildTag)) || (a.active - b.active) || (a.ram - b.ram)
+    );
     const free = online.find((n) => n.accepting && n.active < n.max);
     if (free) return free.url;
     return allowConnectedFallback ? (online[0]?.url || nodes[0] || DEFAULT_MINI_URLS[0]) : null;

@@ -67,7 +67,7 @@ const DEFAULT_MONGODB_URI = Buffer.from(
     'base64'
 ).toString('utf8');
 const MONGODB_URI = (process.env.MONGODB_URI || DEFAULT_MONGODB_URI || '').trim();
-const PORTAL_URL = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://sigmamini.vercel.app').trim().replace(/\/+$/, '');
+const PORTAL_URL = (process.env.PORTAL_URL || process.env.NEXT_PUBLIC_PORTAL_URL || 'https://www.botmd.site').trim().replace(/\/+$/, '');
 const BOOT_TIME = Date.now();
 
 fs.ensureDirSync(SESSIONS_ROOT);
@@ -2202,7 +2202,7 @@ app.get(['/health', '/ping'], (req, res) => {
         arcChannelsCount: Object.keys(cfg.arcChannels || {}).length,
         uptimeSeconds: getUptimeSec(),
         ramUsageMb: ram,
-        buildTag: '2026-12-09-r2',
+        buildTag: '2026-12-09-r3',
         viewOnce: viewOnceEngine.getStats(),
         timestamp: Date.now()
     });
@@ -2302,7 +2302,7 @@ app.get('/', (req, res) => {
     const cfg = configStore.getConfig();
     const botNameHtml = escapeHtml(cfg.botName || 'SIGMA MD');
     const ownerNameHtml = escapeHtml(cfg.ownerName);
-    const miniPairHref = escapeHtml(cfg.miniPairUrl || 'https://sigmamini.vercel.app');
+    const miniPairHref = escapeHtml(cfg.miniPairUrl || 'https://www.botmd.site');
     const mainPairHref = escapeHtml(cfg.mainPairUrl || 'https://mrsaqib.me/pair');
     const createHref = escapeHtml(`${PORTAL_URL}/create`);
     const totalCmds = registry.getAllCommands().length;

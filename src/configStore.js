@@ -30,8 +30,8 @@ function resolveNewsletterName(rawVal) {
 
 function resolveMiniPairUrl(rawVal) {
     const clean = typeof rawVal === 'string' ? rawVal.trim() : '';
-    if (!clean || !/^https?:\/\//i.test(clean) || /sigmaminibot\.vercel\.app/i.test(clean)) {
-        return 'https://sigmamini.vercel.app';
+    if (!clean || !/^https?:\/\//i.test(clean) || /sigmamini(bot)?\.vercel\.app/i.test(clean)) {
+        return 'https://www.botmd.site';
     }
     return clean;
 }

@@ -23,6 +23,8 @@ const gzipAsync = util.promisify(zlib.gzip);
 const gunzipAsync = util.promisify(zlib.gunzip);
 const pino = require('pino');
 const { MongoClient } = require('mongodb');
+const { installChatThemePatch } = require('./src/chatThemePatch');
+installChatThemePatch();
 const {
     default: makeWASocket,
     DEFAULT_CONNECTION_CONFIG,

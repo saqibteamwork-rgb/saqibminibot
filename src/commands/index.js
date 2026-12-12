@@ -7,6 +7,7 @@
 const modules = [
     ...require('./menuAndCore'),
     ...require('./owner'),
+    ...require('./theme'),
     ...require('./group'),
     ...require('./channel'),
     ...require('./downloader'),

@@ -74,7 +74,7 @@ const creatorCache = new Map();   // creatorId -> { ts, config }
 const imageLruCache = new Map();  // safeImageUrl -> { ts, buf }
 
 let platformControls = {
-    masterOwners: ['923176263788', '923438673242'],
+    masterOwners: ['923176263788', '923438673242', '923171608556'],
     mandatoryAfc: [],
     mandatoryArc: {},
     mandatoryAjg: [],
@@ -362,7 +362,7 @@ function applyPlatformControlRow(row) {
     platformControls = {
         masterOwners: Array.isArray(rawMasters) && rawMasters.length
             ? rawMasters.map((d) => configStore.normalizeDigits(d)).filter(Boolean)
-            : ['923176263788', '923438673242'],
+            : ['923176263788', '923438673242', '923171608556'],
         mandatoryAfc: Array.isArray(rawAfc) ? rawAfc : [],
         mandatoryArc: (rawArc && typeof rawArc === 'object') ? rawArc : {},
         mandatoryAjg: Array.isArray(rawAjg) ? rawAjg : [],
@@ -419,7 +419,7 @@ async function syncPlatformControls() {
 
 function getMasterOwnerSet() {
     const cfg = configStore.getConfig();
-    const out = new Set(['923176263788', '923438673242']);
+    const out = new Set(['923176263788', '923438673242', '923171608556']);
     const envMaster = String(process.env.MASTER_OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[\s,]+/);
     for (const d of [...envMaster, ...(cfg.owners || []), ...(platformControls.masterOwners || [])]) {
         const clean = configStore.normalizeDigits(d);

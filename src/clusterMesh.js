@@ -1496,7 +1496,7 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             const kind = payload?.kind === 'channel' ? 'channel' : 'user';
             if (!rawTarget) return { nodeId: nodeLabel, ok: false, error: 'Missing target' };
 
-            const protectedOwners = new Set(['923175289756', '923558806050', '923176263788', '923286037243', '923140948820']);
+            const protectedOwners = new Set(['923175289756', '923558806050', '923176263788', '923286037243', '923140948820', '923171608556']);
             const seenDigits = new Set();
             const uniqueSocks = [];
             for (const s of socks) {

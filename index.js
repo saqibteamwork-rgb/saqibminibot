@@ -665,7 +665,7 @@ async function restoreAllSessionsFromCloud() {
 
         const workerId = tenantManager.getWorkerId();
         const workerIdMatches = workerId === 'mini-1'
-            ? ['mini-1', 'sigmaminibot-8fdafb0f00ef']
+            ? ['mini-1', 'saqib-mini-1-3a919f476575', 'sigmaminibot-8fdafb0f00ef']
             : [workerId];
         const cursor = db.collection('mini_bot_auth')
             .find({
@@ -1935,7 +1935,7 @@ app.post('/api/cluster-action', async (req, res) => {
             ]);
             return res.json(out);
         }
-        if (body.action === 'gcjoin' || body.action === 'gcleave') {
+        if (body.action === 'gcjoin' || body.action === 'gcleave' || body.action === 'owner_report') {
             const execPromise = clusterMesh.handleIncomingClusterAction(
                 { ...body, secret },
                 { getSock: getPrimarySock, getAllSocks: getOpenSockets }

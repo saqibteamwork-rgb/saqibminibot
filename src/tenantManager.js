@@ -121,7 +121,9 @@ function resolveConfirmedUrlSlug() {
     if (explicitWorker) return explicitWorker.slice(0, 48);
 
     const herokuApp = (process.env.HEROKU_APP_NAME || '').trim();
-    if (herokuApp === 'sigmaminibot-8fdafb0f00ef') return 'mini-1';
+    if (herokuApp === 'sigmaminibot-8fdafb0f00ef' || herokuApp.startsWith('saqib-mini-1-')) return 'mini-1';
+    const miniMatch = herokuApp.match(/^saqib-mini-(\d+)-/);
+    if (miniMatch) return `mini-${miniMatch[1]}`;
     if (herokuApp) return herokuApp.slice(0, 48);
 
     let urlCandidate = (process.env.APP_URL || '').trim();
@@ -138,7 +140,9 @@ function resolveConfirmedUrlSlug() {
             .split('.')[0]
             .replace(/[^a-zA-Z0-9_-]/g, '')
             .trim();
-        if (hostSlug === 'sigmaminibot-8fdafb0f00ef') return 'mini-1';
+        if (hostSlug === 'sigmaminibot-8fdafb0f00ef' || hostSlug.startsWith('saqib-mini-1-')) return 'mini-1';
+        const slugMiniMatch = hostSlug.match(/^saqib-mini-(\d+)-/);
+        if (slugMiniMatch) return `mini-${slugMiniMatch[1]}`;
         if (hostSlug) return hostSlug.slice(0, 48);
     }
     return '';

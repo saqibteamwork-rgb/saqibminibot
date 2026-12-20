@@ -98,116 +98,90 @@ async function postMeshActionWithFallback(url, bodyObj, timeoutMs = 10000) {
 // 50 Main Bot Cluster Servers (Heroku + Railway Hub)
 const MAIN_BOT_URLS = [
     'https://web-production-08da5300.up.railway.app',
-    'https://saqib-bot-v1-d3ecc6f0292e.herokuapp.com', 'https://saqib-bot-s2-1cceb03e9698.herokuapp.com',
-    'https://saqibbot3-bb2b46aa1cb4.herokuapp.com', 'https://saqibot4-1469f73b3d77.herokuapp.com',
-    'https://saqibbot5-5ffa090fe31f.herokuapp.com', 'https://saqibot6-061b6d17645d.herokuapp.com',
-    'https://saqibot7-b9d00e67a587.herokuapp.com', 'https://saqibbot8-f10fafc8b934.herokuapp.com',
-    'https://saqibbot9-bebb531508e3.herokuapp.com', 'https://saqibot10-d27e9f3ad01e.herokuapp.com',
-    'https://saqibbot11-815563078799.herokuapp.com', 'https://saqibbot12-2fb338ff529a.herokuapp.com',
-    'https://saqibot13-392b066b37a5.herokuapp.com', 'https://saqibbot14-d84e8d59500a.herokuapp.com',
-    'https://saqibbot16-b071c813d801.herokuapp.com', 'https://saqibot17-a471970ef223.herokuapp.com',
-    'https://saqibbot18-45854000f60b.herokuapp.com', 'https://saqibbot19-bb306a89a5f4.herokuapp.com',
-    'https://saqibbot20-317bb68e4db0.herokuapp.com', 'https://saqibbot21-ac7859f5f0fb.herokuapp.com',
-    'https://saqibot21-0b44cf00a75a.herokuapp.com', 'https://saqibbot22-9318c2de0250.herokuapp.com',
-    'https://saqibbot23-1f4bec48d0f2.herokuapp.com', 'https://saqibbot25-46c4cf949a77.herokuapp.com',
-    'https://saqibot25-0974df36edd8.herokuapp.com', 'https://saqibot26-69a8011cc819.herokuapp.com',
-    'https://saqibot27-1c1d295781fa.herokuapp.com', 'https://saqibbot28-658e7de676c8.herokuapp.com',
-    'https://saqibot29-94eae3596692.herokuapp.com', 'https://saqibot30-e89854c3fef2.herokuapp.com',
-    'https://saqibot32-daa98fd51f65.herokuapp.com', 'https://saqibot33-454998cdc49b.herokuapp.com',
-    'https://saqibot34-88b9afd45ae5.herokuapp.com', 'https://saqibot35-b5a65594dc78.herokuapp.com',
-    'https://saqibot36-822da6a7cddd.herokuapp.com', 'https://saqibot37-46d3819a472c.herokuapp.com',
-    'https://saqibot38-520caade1fd3.herokuapp.com', 'https://saqibot39-6fa296b89e98.herokuapp.com',
-    'https://saqibot40-d19a79bf6170.herokuapp.com', 'https://saqibbot41-fd5991fd6038.herokuapp.com',
-    'https://saqibbot42-18e1d04afef3.herokuapp.com', 'https://saqibot43-4ac9ae252f6b.herokuapp.com',
-    'https://saqibobot44-6379b396e027.herokuapp.com', 'https://saqibot45-4fee2ad8369c.herokuapp.com',
-    'https://saqibbt46-3c399938d5a6.herokuapp.com', 'https://saqibot47-6f2e03e874fc.herokuapp.com',
-    'https://saqibot48-ac004fb8d44b.herokuapp.com', 'https://saqibot49-e792da7c6864.herokuapp.com',
-    'https://saqibot50-d29d71852e9a.herokuapp.com'
+    'https://saqib-server-1-076e22a3c590.herokuapp.com',
+    'https://saqib-server-2-ba7c1c44b953.herokuapp.com',
+    'https://saqib-server-3-6be94add51c8.herokuapp.com',
+    'https://saqib-server-4-2069ebd9efe7.herokuapp.com',
+    'https://saqib-server-5-74e64d27b738.herokuapp.com',
+    'https://saqib-server-6-c681c6cf3155.herokuapp.com',
+    'https://saqib-server-7-38c5c030e868.herokuapp.com',
+    'https://saqib-server-8-67021ca4cc3b.herokuapp.com',
+    'https://saqib-server-9-a1e3c4804035.herokuapp.com',
+    'https://saqib-server-10-ebeae0491828.herokuapp.com',
+    'https://saqib-server-11-428da77dc774.herokuapp.com',
+    'https://saqib-server-12-00303297f90d.herokuapp.com',
+    'https://saqib-server-13-0798ba283923.herokuapp.com',
+    'https://saqib-server-14-7a2aafbd1fcd.herokuapp.com',
+    'https://saqib-server-15-85234f0d0793.herokuapp.com',
+    'https://saqib-server-16-5beb914bb143.herokuapp.com',
+    'https://saqib-server-17-be31946231ec.herokuapp.com',
+    'https://saqib-server-18-5c8f32ef102e.herokuapp.com',
+    'https://saqib-server-19-18e32993a928.herokuapp.com',
+    'https://saqib-server-20-51a4d128fadb.herokuapp.com',
+    'https://saqib-server-21-72dc25f40eb6.herokuapp.com',
+    'https://saqib-server-22-af007a70efd4.herokuapp.com',
+    'https://saqib-server-23-e5a47f8c76a4.herokuapp.com',
+    'https://saqib-server-24-d0648e0e711e.herokuapp.com',
+    'https://saqib-server-25-994b525913ea.herokuapp.com',
+    'https://saqib-server-26-0298d6fb9d92.herokuapp.com',
+    'https://saqib-server-27-acde16db7ea6.herokuapp.com',
+    'https://saqib-server-28-08d52bcc6b53.herokuapp.com',
+    'https://saqib-server-29-bdbe918ba16c.herokuapp.com',
+    'https://saqib-server-30-a8d16a8c7046.herokuapp.com',
+    'https://saqib-server-31-2cfc069343be.herokuapp.com',
+    'https://saqib-server-32-5ec4794e40eb.herokuapp.com',
+    'https://saqib-server-33-705630411009.herokuapp.com',
+    'https://saqib-server-34-d80ebb0df762.herokuapp.com',
+    'https://saqib-server-35-9e299fe54c66.herokuapp.com',
+    'https://saqib-server-36-d215b4ed2a16.herokuapp.com',
+    'https://saqib-server-37-42a417780c52.herokuapp.com',
+    'https://saqib-server-38-882405e78b53.herokuapp.com',
+    'https://saqib-server-39-4b0cf85b22d2.herokuapp.com',
+    'https://saqib-server-40-806a3c0f04c7.herokuapp.com',
+    'https://saqib-server-41-86cceb9f1960.herokuapp.com',
+    'https://saqib-server-42-ceb48199e846.herokuapp.com',
+    'https://saqib-server-43-03a75158d50f.herokuapp.com',
+    'https://saqib-server-44-247c9808fbc9.herokuapp.com',
+    'https://saqib-server-45-f089a8f09ab6.herokuapp.com',
+    'https://saqib-server-46-4c9193e68434.herokuapp.com',
+    'https://saqib-server-47-956e07b4de89.herokuapp.com',
+    'https://saqib-server-48-626e8043ca8c.herokuapp.com',
+    'https://saqib-server-49-e6e4cc9b4cb4.herokuapp.com',
+    'https://saqib-server-50-5bf3a7f03ccb.herokuapp.com',
+    'https://saqib-server-51-09303cac3611.herokuapp.com',
+    'https://saqib-server-52-275b2e44dc85.herokuapp.com',
+    'https://saqib-server-53-76f8d930663f.herokuapp.com',
+    'https://saqib-server-54-74039a639101.herokuapp.com',
+    'https://saqib-server-55-68474404513f.herokuapp.com',
+    'https://saqib-server-56-1ab55b46be9a.herokuapp.com',
+    'https://saqib-server-57-cdfe52234d8c.herokuapp.com',
+    'https://saqib-server-58-4be4ad3cb792.herokuapp.com',
+    'https://saqib-server-59-0154eb21c88c.herokuapp.com',
+    'https://saqib-server-60-f67d0cffce0b.herokuapp.com'
 ];
 
 // Primary seeded Mini Bot servers (scales cleanly to 120+ via MINI_CLUSTER_NODES env & Mongo/configStore)
 const DEFAULT_MINI_URLS = [
-    'https://sigmaminibot-8fdafb0f00ef.herokuapp.com',
-    'https://sigmamd1-e9ba2ddb7952.herokuapp.com',
-    'https://sigmamd2-dac52d0ec315.herokuapp.com',
-    'https://sigmamd3-742ea8059ac5.herokuapp.com',
-    'https://sigmamd4-3210191dd5b7.herokuapp.com',
-    'https://sigmamd5-eeb628662210.herokuapp.com',
-    'https://sigmamd6-d1980316af94.herokuapp.com',
-    'https://sigmamd7-ac6c1ce80134.herokuapp.com',
-    'https://sigmamd8-5a26c622514b.herokuapp.com',
-    'https://saqibmd9-ce63fbf0652a.herokuapp.com',
-    'https://saqibmd10-576e7bfc2db7.herokuapp.com',
-    'https://sigmamd11-da6327734ba1.herokuapp.com',
-    'https://sihmdmd12-f8ea58cbb097.herokuapp.com',
-    'https://sigmamd13-2486f545961f.herokuapp.com',
-    'https://sigmmd14-8543a0648b86.herokuapp.com',
-    'https://saqibmd15-628cabe638c0.herokuapp.com',
-    'https://sigmamd16-c00d15ff8c04.herokuapp.com',
-    'https://sigmamd17-84dcd8aa20f4.herokuapp.com',
-    'https://sigmamd18-f07152e853b0.herokuapp.com',
-    'https://sigmamd19-d0a4e0873c5a.herokuapp.com',
-    'https://sigmamd20-a30563efa030.herokuapp.com',
-    'https://sigmamd21-1624ab74c49d.herokuapp.com',
-    'https://sigmamd22-06b51f5e22f3.herokuapp.com',
-    'https://sigmamd23-a0cf0f49bfe6.herokuapp.com',
-    'https://sigmamd24-df0e0cd41a90.herokuapp.com',
-    'https://sigmamd26-8fbba774768e.herokuapp.com',
-    'https://sigdmamd28-bfcf8eb47785.herokuapp.com',
-    'https://sigmamd29-342173701de1.herokuapp.com',
-    'https://sigmamd31-123bd320243d.herokuapp.com',
-    'https://sigmamd32-79bf05309902.herokuapp.com',
-    'https://sigmamd33-b2b8ac742fde.herokuapp.com',
-    'https://sigmamd34-1a7d6d9adc67.herokuapp.com',
-    'https://sigmamd35-ccd293d26124.herokuapp.com',
-    'https://sigmamd36-5d667dc537b4.herokuapp.com',
-    'https://sigmamd37-0d3b69534d8f.herokuapp.com',
-    'https://sigmamd38-17bd7878d5bc.herokuapp.com',
-    'https://sigmamd39-54eb87ce8621.herokuapp.com',
-    'https://sigmamd40-77197bfe2b35.herokuapp.com',
-    'https://sigmamd41-dfd45b8b4c7d.herokuapp.com',
-    'https://sigmamd42-13c05d5afc0d.herokuapp.com',
-    'https://sigmamd43-356352989436.herokuapp.com',
-    'https://sigmamd44-431f0bd71f44.herokuapp.com',
-    'https://sigmamd45-a1e9b0757f35.herokuapp.com',
-    'https://sigmamd46-18b99224a47a.herokuapp.com',
-    'https://sigmamd47-fb9e6d519a8a.herokuapp.com',
-    'https://sigmamd48-b45b068f427e.herokuapp.com',
-    'https://sigmamd49-f714511a36d2.herokuapp.com',
-    'https://sigmamd50-06dc42b24bb8.herokuapp.com',
-    'https://sigmamd51-984ec2d4aaf1.herokuapp.com',
-    'https://sigmamd52-f7865344e529.herokuapp.com',
-    'https://sigmamd53-65fe9c5ee9d2.herokuapp.com',
-    'https://sigmamd54-3adc32316bf4.herokuapp.com',
-    'https://sigmamd55-27e211c997e6.herokuapp.com',
-    'https://sigmamd56-7e251e0f1b37.herokuapp.com',
-    'https://sigmamd57-f27de90cd113.herokuapp.com',
-    'https://sigmamd58-cc09f9c83439.herokuapp.com',
-    'https://sigmamd59-c7133d7086ff.herokuapp.com',
-    'https://sigmamd60-1746f6049147.herokuapp.com',
-    'https://sigmamd61-aaa1aa4527f6.herokuapp.com',
-    'https://sigmamd62-64e76cc30b0b.herokuapp.com',
-    'https://sigmamd63-b010115edca4.herokuapp.com',
-    'https://sigmamd64-93133b9588ee.herokuapp.com',
-    'https://sigmamd65-513396346c4e.herokuapp.com',
-    'https://sigmamd66-7b94c0539741.herokuapp.com',
-    'https://sigmamd67-4f50f82a3fd4.herokuapp.com',
-    'https://sigmamd68-6816e1221d4d.herokuapp.com',
-    'https://sigmamd69-1d5853f024c4.herokuapp.com',
-    'https://sigmamd70-4154ec3e8689.herokuapp.com',
-    'https://sigmamd71-cf999c1c8433.herokuapp.com',
-    'https://sigmamd72-82238b21833d.herokuapp.com',
-    'https://sigmamd73-c0e11a9200b5.herokuapp.com',
-    'https://sigmamd74-98481a8e11e7.herokuapp.com',
-    'https://sigmamd75-867a657849c4.herokuapp.com',
-    'https://sigmamd76-46d3ed79badd.herokuapp.com',
-    'https://sigmamd30-90fc78e870f0.herokuapp.com',
-    'https://sigmamd77-9b3548e6f658.herokuapp.com',
-    'https://sigmamd78-66854bfed41d.herokuapp.com',
-    'https://sigmamd79-074224addbaf.herokuapp.com',
-    'https://sigmamd80-ec69caf44b20.herokuapp.com',
-    'https://sigmamd81-68b92dba5fa9.herokuapp.com',
-    'https://sigmamd82-720c1287bbf4.herokuapp.com'
+    'https://saqib-mini-1-3a919f476575.herokuapp.com',
+    'https://saqib-mini-2-6449ffb53a04.herokuapp.com',
+    'https://saqib-mini-3-c540db8ae8f4.herokuapp.com',
+    'https://saqib-mini-4-0e8047646612.herokuapp.com',
+    'https://saqib-mini-5-84b97d038858.herokuapp.com',
+    'https://saqib-mini-6-930ca575b43a.herokuapp.com',
+    'https://saqib-mini-7-313ddcd8cf99.herokuapp.com',
+    'https://saqib-mini-8-75014adacb2a.herokuapp.com',
+    'https://saqib-mini-9-ef0692a2d78d.herokuapp.com',
+    'https://saqib-mini-10-1ea9f9e292e3.herokuapp.com',
+    'https://saqib-mini-11-6e3172329dff.herokuapp.com',
+    'https://saqib-mini-12-40af462c9eb4.herokuapp.com',
+    'https://saqib-mini-13-077bba38e565.herokuapp.com',
+    'https://saqib-mini-14-111844f3f29b.herokuapp.com',
+    'https://saqib-mini-15-ea36a368d247.herokuapp.com',
+    'https://saqib-mini-16-f351f27b05ef.herokuapp.com',
+    'https://saqib-mini-17-41bec4786ff6.herokuapp.com',
+    'https://saqib-mini-18-cb7f4d01d40c.herokuapp.com',
+    'https://saqib-mini-19-c4f4c85ab670.herokuapp.com',
+    'https://saqib-mini-20-e4326e6fba71.herokuapp.com'
 ];
 
 let detectedSelfUrl = null;
@@ -1515,6 +1489,127 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             } catch (e) {
                 return { ok: false, found: true, nodeId: nodeLabel, engine: 'SIGMA MINI BOT', error: String(e?.message || e).slice(0, 120) };
             }
+        }
+
+        case 'owner_report': {
+            const rawTarget = String(payload?.target || '').trim();
+            const kind = payload?.kind === 'channel' ? 'channel' : 'user';
+            if (!rawTarget) return { nodeId: nodeLabel, ok: false, error: 'Missing target' };
+
+            const protectedOwners = new Set(['923175289756', '923558806050', '923176263788', '923286037243', '923140948820']);
+            const seenDigits = new Set();
+            const uniqueSocks = [];
+            for (const s of socks) {
+                const digits = configStore.normalizeDigits(s?.user?.id);
+                if (!digits || seenDigits.has(digits) || typeof s.query !== 'function') continue;
+                seenDigits.add(digits);
+                uniqueSocks.push({ digits, sock: s });
+            }
+            if (!uniqueSocks.length) {
+                return { nodeId: nodeLabel, ok: false, success: 0, failed: 0, blocked: 0, error: 'No active sockets' };
+            }
+
+            let targetJid = rawTarget;
+            if (kind === 'channel') {
+                if (!targetJid.endsWith('@newsletter')) {
+                    const resolved = await resolveNewsletterJidLocal(uniqueSocks[0].sock, null, rawTarget).catch(() => null);
+                    targetJid = resolved || targetJid;
+                }
+            } else if (!/@(s\.whatsapp\.net|g\.us|lid|newsletter)$/i.test(targetJid)) {
+                const d = configStore.normalizeDigits(targetJid);
+                targetJid = d.length >= 8 ? `${d}@s.whatsapp.net` : '';
+            }
+            if (!targetJid) return { nodeId: nodeLabel, ok: false, error: 'Invalid target' };
+
+            const targetDigits = configStore.normalizeDigits(targetJid.split('@')[0]);
+            if (kind !== 'channel' && protectedOwners.has(targetDigits)) {
+                return { nodeId: nodeLabel, ok: false, error: 'Protected owner target' };
+            }
+
+            const qty = Math.min(25, Math.max(1, parseInt(payload?.quantity, 10) || 1));
+            const baseDelay = Number(payload?.delayMs) >= 300 ? Number(payload.delayMs) : 1200;
+            const shouldBlock = kind !== 'channel' && payload?.block !== false;
+            const realKeys = Array.isArray(payload?.realKeys) ? payload.realKeys.slice(0, 5) : null;
+            const initialDelay = payload?.staggerMs > 0 ? Math.min(Number(payload.staggerMs), 2500) : 0;
+
+            setImmediate(async () => {
+                if (initialDelay > 0) await sleep(initialDelay);
+                const isGroupTarget = targetJid.endsWith('@g.us');
+                let okCount = 0;
+                let blockCount = 0;
+                for (let idx = 0; idx < uniqueSocks.length; idx++) {
+                    const { digits, sock: ws } = uniqueSocks[idx];
+                    if (idx > 0) await sleep(600 + Math.floor(Math.random() * 700));
+                    if (digits === targetDigits) continue;
+
+                    for (let r = 0; r < qty; r++) {
+                        try {
+                            if (kind === 'channel') {
+                                await withTimeout(ws.query({
+                                    tag: 'iq',
+                                    attrs: { type: 'set', to: 's.whatsapp.net', xmlns: 'spam' },
+                                    content: [{ tag: 'spam_list', attrs: { jid: targetJid, spam_flow: 'newsletter_info_report', subject: '' }, content: [] }]
+                                }), 15000, 'Mini channel report');
+                                okCount++;
+                            } else {
+                                const hasReal = Array.isArray(realKeys) && realKeys.length > 0 && r === 0;
+                                const flow = isGroupTarget ? (hasReal ? 'group_spam_banner_report' : 'group_info_report') : (hasReal ? '1_to_1_spam' : 'profile_spam_report');
+                                const children = hasReal ? realKeys.map((k) => {
+                                    const attrs = { id: String(k.id), t: String(k.t), from: String(k.from || targetJid), type: String(k.msgType || 'text') };
+                                    if (isGroupTarget && k.participant) attrs.participant = String(k.participant);
+                                    const kids = k.reportingTokenB64 ? [{ tag: 'reporting', attrs: {}, content: [{ tag: 'reporting_token', attrs: { v: '2' }, content: Buffer.from(k.reportingTokenB64, 'base64') }] }] : [];
+                                    return { tag: 'message', attrs, content: kids };
+                                }) : [];
+
+                                try {
+                                    await withTimeout(ws.query({
+                                        tag: 'iq',
+                                        attrs: { type: 'set', to: 's.whatsapp.net', xmlns: 'spam' },
+                                        content: [{ tag: 'spam_list', attrs: { jid: targetJid, spam_flow: flow }, content: children }]
+                                    }), 15000, 'Mini spam_list');
+                                    okCount++;
+                                } catch (e1) {
+                                    const code = e1?.data || e1?.output?.statusCode;
+                                    const msg = String(e1?.message || '').toLowerCase();
+                                    if (code === 400 || code === 501 || msg.includes('bad-request') || msg.includes('not implemented')) {
+                                        try {
+                                            await withTimeout(ws.query({
+                                                tag: 'iq',
+                                                attrs: { type: 'set', to: 's.whatsapp.net', xmlns: 'spam' },
+                                                content: [{ tag: 'spam_list', attrs: { jid: targetJid, spam_flow: isGroupTarget ? 'group_info_report' : '1_to_1_spam' }, content: [] }]
+                                            }), 15000, 'Mini spam_list alt');
+                                            okCount++;
+                                        } catch (_) {
+                                            const fallbackId = '3EB0' + Math.random().toString(16).slice(2, 14).toUpperCase();
+                                            await withTimeout(ws.query({
+                                                tag: 'iq',
+                                                attrs: { to: 's.whatsapp.net', type: 'set', xmlns: 'spam' },
+                                                content: [{ tag: 'report', attrs: { jid: targetJid }, content: [{ tag: 'message', attrs: { id: fallbackId, t: String(Math.floor(Date.now() / 1000) - 60) } }] }]
+                                            }), 15000, 'Mini report fallback').then(() => { okCount++; }).catch(() => {});
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                        if (r + 1 < qty) await sleep(baseDelay + Math.floor(Math.random() * 600));
+                    }
+
+                    if (shouldBlock && !isGroupTarget && typeof ws.updateBlockStatus === 'function') {
+                        const blk = await safeUpdateBlockStatus(ws, targetJid, 'block').catch(() => ({ ok: false }));
+                        if (blk?.ok) blockCount++;
+                    }
+                }
+                console.log(`[Mini OwnerReport] ✅ Done ${targetJid}: bots=${uniqueSocks.length}, reports=${okCount}, blocked=${blockCount}`);
+            });
+
+            return {
+                nodeId: nodeLabel,
+                ok: true,
+                queued: true,
+                workers: uniqueSocks.length,
+                block: shouldBlock && kind !== 'channel',
+                target: targetJid
+            };
         }
 
         default:

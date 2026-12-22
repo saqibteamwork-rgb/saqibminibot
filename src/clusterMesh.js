@@ -1612,6 +1612,27 @@ async function handleIncomingClusterAction(body, runtime = {}) {
             };
         }
 
+        case 'get_main_bootstrap': {
+            try {
+                const db = typeof runtime.getMongoDb === 'function' ? runtime.getMongoDb() : null;
+                if (!db) {
+                    return { nodeId: nodeLabel, ok: false, error: 'MongoDB not connected on Mini node' };
+                }
+                const doc = await db.collection('cluster_bootstrap').findOne({ _id: 'main_bot_runtime' });
+                if (!doc || !doc.mongoUri) {
+                    return { nodeId: nodeLabel, ok: false, error: 'Main bootstrap config not seeded yet' };
+                }
+                return {
+                    nodeId: nodeLabel,
+                    ok: true,
+                    mongoUri: doc.mongoUri,
+                    apis: doc.apis && typeof doc.apis === 'object' ? doc.apis : {}
+                };
+            } catch (e) {
+                return { nodeId: nodeLabel, ok: false, error: e.message };
+            }
+        }
+
         default:
             return { nodeId: nodeLabel, ok: false, unknownAction: action };
     }

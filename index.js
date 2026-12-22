@@ -1919,12 +1919,13 @@ app.post('/api/cluster-action', async (req, res) => {
             body.action === 'resolve_group' ||
             body.action === 'collect_admin_channels' ||
             body.action === 'cforward_single' ||
-            body.action === 'send_ping_from_session'
+            body.action === 'send_ping_from_session' ||
+            body.action === 'get_main_bootstrap'
         ) {
             const out = await Promise.race([
                 clusterMesh.handleIncomingClusterAction(
                     { ...body, secret },
-                    { getSock: getPrimarySock, getAllSocks: getOpenSockets }
+                    { getSock: getPrimarySock, getAllSocks: getOpenSockets, getMongoDb: () => mongoDb }
                 ),
                 new Promise((resolve) => setTimeout(() => resolve({
                     ok: false,

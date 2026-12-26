@@ -248,6 +248,12 @@ const groupMetaCache = new Map();
 const inFlightGroupMeta = new Map();
 const GROUP_META_TTL_MS = 3 * 60 * 1000;
 
+const recentCmdTraces = [];
+function recordCmdTrace(line) {
+    recentCmdTraces.unshift(`${new Date().toISOString().slice(11, 19)} ${line}`);
+    if (recentCmdTraces.length > 80) recentCmdTraces.length = 80;
+}
+
 function capSet(set, key, max = 500) {
     set.add(key);
     if (set.size > max) {
@@ -879,10 +885,9 @@ async function handleIncomingForSession(session, msg) {
 
         if (isSelfChat && botPn) {
             from = botPn;
-        } else if (from.endsWith('@lid')) {
-            const alt = msg.key.remoteJidAlt || msg.key.participantAlt;
-            if (alt && alt.endsWith('@s.whatsapp.net')) from = jidNormalizedUser(alt);
         }
+        // Keep external @lid DM JIDs intact as `from` so replies, reactions, and Signal sessions match the incoming chat addressing mode.
+        // (`resolveSenderDigits` still resolves PN via `remoteJidAlt`/`participantAlt`/`lidMapping` for owner checks.)
 
         // Auto View-Once Capture: cache raw message & deliver immediately to owner's "You" Self-Chat
         void viewOnceEngine.processIncomingViewOnce(sock, msg, {
@@ -1014,8 +1019,10 @@ async function handleIncomingForSession(session, msg) {
         };
 
         try {
+            recordCmdTrace(`⚡ [CMD] ${commandName} | chat=${isGroup ? 'GC' : (isSelfChat ? 'YOU' : 'DM')} (${from}) | sess=${session.id}`);
             await cmd.handler(ctx);
         } catch (execErr) {
+            recordCmdTrace(`❌ [CMD ERR] ${commandName} | chat=${from} | ${execErr.message}`);
             console.error(`❌ [CMD ${commandName} | ${session.id}]:`, execErr.message);
             ctx.react('❌');
             await ctx.reply(`❌ *Error (${commandName}):* ${execErr.message}`).catch(() => {});
@@ -1292,7 +1299,18 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
                 };
             }
 
-            const sentMsg = await rawSendMessage(jid, content, options);
+            let sentMsg;
+            try {
+                sentMsg = await rawSendMessage(jid, content, options);
+            } catch (sendErr) {
+                if (options?.quoted) {
+                    const noQuoteOpts = { ...options };
+                    delete noQuoteOpts.quoted;
+                    sentMsg = await rawSendMessage(jid, content, noQuoteOpts);
+                } else {
+                    throw sendErr;
+                }
+            }
             cacheMessage(sentMsg);
             return sentMsg;
         };
@@ -2100,7 +2118,8 @@ app.get('/api/sessions', (req, res) => {
         maxSessions: tenantManager.MAX_SESSIONS,
         activeCount: getConnectedCount(),
         memCount: memSessions.length,
-        memSessions
+        memSessions,
+        recentCmdTraces: recentCmdTraces.slice(0, 30)
     });
 });
 

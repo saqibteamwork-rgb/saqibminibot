@@ -1616,7 +1616,7 @@ async function initSession(sessionKey, pairingNumber = null, opts = {}) {
             const botDigits = configStore.normalizeDigits(sock.user?.id || session.id);
             const botPn = botDigits ? `${botDigits}@s.whatsapp.net` : '';
             for (const u of updates) {
-                if (u?.update?.status === 5 || (Array.isArray(u?.update?.messageStubParameters) && u.update.messageStubParameters.length > 0 && u.update.status >= 4)) {
+                if (u?.update?.status === 0) {
                     recordCmdTrace(`⚠️ [ACK ERR] sess=${session.id} to=${u.key?.remoteJid || '?'} status=${u.update.status} params=${JSON.stringify(u.update.messageStubParameters || [])}`);
                 }
                 if (!u?.key?.id || !u?.update?.message) continue;

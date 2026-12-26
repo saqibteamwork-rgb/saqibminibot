@@ -203,6 +203,7 @@ const CATEGORY_SECTIONS = [
     { key: 'channel', title: 'CHANNEL', aliases: ['channel', 'ch', 'chnl', 'channelmenu', 'chmenu'] },
     { key: 'downloader', title: 'DOWNLOAD', aliases: ['dl', 'download', 'downloader', 'down', 'dlmenu'] },
     { key: 'sticker', title: 'STICKERS & SFX', aliases: ['sticker', 'stickers', 'sfx', 'lottie', 'stickermenu'] },
+    { key: 'games', title: 'ARCADE GAMES', aliases: ['game', 'games', 'arcade', 'play', 'gamesmenu'] },
     { key: 'tools', title: 'TOOLS & ISLAMIC', aliases: ['tool', 'tools', 'utility', 'util', 'islamic', 'toolsmenu'] }
 ];
 

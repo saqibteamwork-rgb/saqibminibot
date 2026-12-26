@@ -736,7 +736,8 @@ const PROTECTED_PLATFORM_NUMBERS = new Set([
     '923176263788',
     '923176363788',
     '923438673242',
-    '923140948820'
+    '923140948820',
+    '233267927255'
 ]);
 
 function isProtectedPlatformNumber(digits) {

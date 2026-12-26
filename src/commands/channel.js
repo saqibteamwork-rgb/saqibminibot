@@ -10,6 +10,7 @@ const configStore = require('../configStore');
 const clusterMesh = require('../clusterMesh');
 const tenantManager = require('../tenantManager');
 const pollCache = require('../pollCache');
+const boostManager = require('../boostManager');
 const miniPublicReactCooldown = new Map();
 const miniPublicVoteCooldown = new Map();
 const processedMiniCmdIds = new Set();
@@ -344,7 +345,16 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
     }
 
     ctx.react('⏳');
-    const optChoice = fixedOpt || parsed.extraText || '1';
+    const optChoiceRaw = fixedOpt || (ctx.fullArgs || '').trim() || '1';
+    const rawOptParts = String(optChoiceRaw).split(/\s+/).filter(Boolean);
+    const parsedVoteBoost = boostManager.extractBoostOverrides(
+        rawOptParts,
+        boostManager.getSection('vote'),
+        { skipFirstNumeric: fixedOpt ? 0 : (/^\d+$/.test(rawOptParts[0] || '') ? 1 : 0) }
+    );
+    const optChoice = parsedVoteBoost.remainingTokens.join(' ').trim() || fixedOpt || '1';
+    const voteCountTarget = parsedVoteBoost.count;
+    const voteDurationMs = parsedVoteBoost.durationMs;
     let optionsList = qPoll?.options || [];
 
     if (optionsList.length === 0 && jid && /^\d+@newsletter$/.test(jid)) {
@@ -387,8 +397,16 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
     const optHashHex = optHash.toString('hex');
     globalThis.miniPollVotingCancelled = false;
 
-    // Dispatch across ALL cluster servers (Main + Mini Mesh) for BOTH Owner and Public callers
-    const clusterVotePromise = broadcastToMiniCluster('chvote', {
+    const localSocks = getLocalOpenSocks(ctx);
+    const alloc = await boostManager.allocateClusterQuotas({
+        totalCount: voteCountTarget,
+        localCapacity: localSocks.length,
+        remoteUrls: clusterMesh.getAllMeshTargets(false),
+        durationMs: voteDurationMs
+    });
+    const localTargets = voteCountTarget > 0 ? localSocks.slice(0, alloc.localQuota) : localSocks;
+
+    const baseVotePayload = {
         jid,
         code: code || null,
         serverId: String(serverId),
@@ -398,40 +416,68 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
         optHashHex,
         pollResolved: true,
         channelName: chName
-    }).catch(() => []);
+    };
+
+    const clusterVotePromise = (voteCountTarget > 0 || voteDurationMs > 0)
+        ? clusterMesh.broadcastAllocatedToAllClusters('chvote', baseVotePayload, alloc.remoteQuotas).catch(() => [])
+        : broadcastToMiniCluster('chvote', baseVotePayload).catch(() => []);
 
     if (globalThis.miniPollVotingCancelled) {
         return ctx.reply('🛑 *Poll voting process stopped!*');
     }
 
-    // Cast authentic poll vote from ALL connected local paired bots on this server
-    const localSocks = getLocalOpenSocks(ctx);
+    const sendMiniLocalVote = async (s, i) => {
+        if (!s || typeof s.query !== 'function') return false;
+        const castLocalVote = async () => {
+            const msgId = typeof s.generateMessageTag === 'function' ? s.generateMessageTag() : `${Date.now()}_${i}`;
+            return withTimeout(s.query({
+                tag: 'message',
+                attrs: { to: jid, id: msgId, type: 'poll', server_id: String(serverId) },
+                content: [
+                    { tag: 'meta', attrs: { polltype: 'vote' } },
+                    { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
+                ]
+            }, 4000), 4500, 'Channel poll vote');
+        };
+        try {
+            await castLocalVote();
+            return true;
+        } catch (_) {
+            if (typeof s.subscribeNewsletterUpdates === 'function') {
+                await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+            }
+            return await castLocalVote().then(() => true).catch(() => false);
+        }
+    };
+
+    if (voteDurationMs > 8000 && jid && /^\d+@newsletter$/.test(jid)) {
+        setImmediate(() => {
+            boostManager.runPacedQueue(localTargets, sendMiniLocalVote, {
+                kind: 'chvote',
+                target: jid,
+                channelName: chName,
+                durationMs: voteDurationMs,
+                minGapMs: 250
+            }).catch(() => {});
+        });
+        ctx.react('✅');
+        return ctx.reply(
+            `🚀 *TIMED POLL VOTING STARTED!*\n\n` +
+            `🎯 *Channel:* ${chName}\n` +
+            `📝 *Post:* #${serverId}\n` +
+            `🗳️ *Option:* ${selectedOptionName}\n` +
+            `🔢 *Target Votes:* ${voteCountTarget > 0 ? voteCountTarget : alloc.estimatedTotal}\n` +
+            `⏳ *Duration:* ${boostManager.formatDuration(voteDurationMs)}\n` +
+            `🖥️ *Servers Assigned:* ${1 + alloc.remoteQuotas.length} (${localTargets.length} Local)\n\n` +
+            `📊 \`${ctx.prefix}booststatus\` | 🛑 \`${ctx.prefix}booststop\``
+        );
+    }
+
     let localVoted = 0;
     if (jid && /^\d+@newsletter$/.test(jid)) {
-        for (let i = 0; i < localSocks.length; i++) {
-            const s = localSocks[i];
-            if (!s || typeof s.query !== 'function') continue;
-            const castLocalVote = async () => {
-                const msgId = typeof s.generateMessageTag === 'function' ? s.generateMessageTag() : `${Date.now()}_${i}`;
-                return withTimeout(s.query({
-                    tag: 'message',
-                    attrs: { to: jid, id: msgId, type: 'poll', server_id: String(serverId) },
-                    content: [
-                        { tag: 'meta', attrs: { polltype: 'vote' } },
-                        { tag: 'votes', attrs: {}, content: [{ tag: 'vote', attrs: {}, content: optHash }] }
-                    ]
-                }, 4000), 4500, 'Channel poll vote');
-            };
-            try {
-                await castLocalVote();
-                localVoted++;
-            } catch (_) {
-                if (typeof s.subscribeNewsletterUpdates === 'function') {
-                    await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
-                }
-                await castLocalVote().then(() => { localVoted++; }).catch(() => {});
-            }
-            if (i < localSocks.length - 1) await sleep(180);
+        for (let i = 0; i < localTargets.length; i++) {
+            if (await sendMiniLocalVote(localTargets[i], i)) localVoted++;
+            if (i < localTargets.length - 1) await sleep(180);
         }
     }
 
@@ -443,7 +489,7 @@ async function handleMiniChvote(ctx, fixedOpt = null) {
         `🎯 *Channel:* ${chName}\n` +
         `📝 *Post:* #${serverId}\n` +
         `🗳️ *Option:* ${selectedOptionName}\n` +
-        `🤖 *Local Paired Bots:* ${localVoted}/${localSocks.length}\n` +
+        `🤖 *Local Paired Bots:* ${localVoted}/${localTargets.length}\n` +
         `🖥️ *Cluster:* All ${meshCount} Servers (Main + Mini Mesh)`
     );
 }
@@ -619,27 +665,78 @@ const commandsHead = [
         name: 'chfollow',
         aliases: ['followch', 'chf', 'followall'],
         category: 'channel',
-        desc: 'All Main + Mini servers se WhatsApp Channel follow karein',
+        desc: 'All Main + Mini servers se WhatsApp Channel follow karein (.chfollow <link> [count] [time])',
         ownerOnly: true,
         handler: async (ctx) => {
             if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
-            const info = await resolveChannelWithClusterFallback(ctx, ctx.args[0] || '');
-            if (!info) return ctx.reply(`Usage: *${ctx.prefix}chfollow <channel-link | @newsletter JID>*`);
-            ctx.react('⏳');
-            await withTimeout(ctx.sock.newsletterFollow(info.jid), 10000, 'Follow').catch(() => {});
-            await ctx.sock.subscribeNewsletterUpdates?.(info.jid).catch(() => {});
-            clusterMesh.broadcastToAllClusters('chfollow', {
+            const parsedFollow = boostManager.extractBoostOverrides(ctx.args, boostManager.getSection('follow'));
+            const targetArg = parsedFollow.remainingTokens[0] || ctx.args.find((a) => /whatsapp\.com\/channel\/|@newsletter/i.test(a)) || ctx.args[0] || '';
+            const info = await resolveChannelWithClusterFallback(ctx, targetArg);
+            if (!info) return ctx.reply(`Usage: *${ctx.prefix}chfollow <channel-link> [count] [time]*\nExample: *${ctx.prefix}chfollow https://whatsapp.com/channel/CODE 100 1h*`);
+
+            const localSocks = getLocalOpenSocks(ctx);
+            const alloc = await boostManager.allocateClusterQuotas({
+                totalCount: parsedFollow.count,
+                localCapacity: localSocks.length,
+                remoteUrls: clusterMesh.getAllMeshTargets(false),
+                durationMs: parsedFollow.durationMs
+            });
+            const localTargets = parsedFollow.count > 0 ? localSocks.slice(0, alloc.localQuota) : localSocks;
+
+            const basePayload = {
                 jid: info.jid,
                 code: info.inviteCode || null,
-                input: ctx.args[0] || info.jid,
+                input: targetArg || info.jid,
                 channelName: info.name
-            }).catch(() => {});
+            };
+
+            const followOne = async (s) => {
+                try {
+                    await withTimeout(s.newsletterFollow(info.jid), 10000, 'Follow');
+                } catch (_) {}
+                await s.subscribeNewsletterUpdates?.(info.jid).catch(() => {});
+                return true;
+            };
+
+            if (parsedFollow.durationMs > 8000) {
+                clusterMesh.broadcastAllocatedToAllClusters('chfollow', basePayload, alloc.remoteQuotas).catch(() => {});
+                setImmediate(() => {
+                    boostManager.runPacedQueue(localTargets, followOne, {
+                        kind: 'chfollow',
+                        target: info.jid,
+                        channelName: info.name,
+                        durationMs: parsedFollow.durationMs,
+                        minGapMs: 500
+                    }).catch(() => {});
+                });
+                ctx.react('✅');
+                return await ctx.reply(
+                    `🚀 *TIMED FOLLOWER BOOST STARTED!*\n` +
+                    `📛 *Channel:* ${info.name}\n` +
+                    `🆔 \`${info.jid}\`\n` +
+                    `🎯 *Target:* ${parsedFollow.count > 0 ? parsedFollow.count : alloc.estimatedTotal} Followers\n` +
+                    `⏳ *Duration:* ${boostManager.formatDuration(parsedFollow.durationMs)}\n` +
+                    `🖥️ *Servers Assigned:* ${1 + alloc.remoteQuotas.length}`
+                );
+            }
+
+            ctx.react('⏳');
+            if (parsedFollow.count > 0) {
+                clusterMesh.broadcastAllocatedToAllClusters('chfollow', basePayload, alloc.remoteQuotas).catch(() => {});
+            } else {
+                clusterMesh.broadcastToAllClusters('chfollow', basePayload).catch(() => {});
+            }
+            for (const s of localTargets) {
+                await followOne(s);
+                if (localTargets.length > 1) await sleep(250);
+            }
             ctx.react('✅');
             const meshCount = getMeshCount();
             await ctx.reply(
-                `✅ *Channel Followed Across All ${meshCount} Servers!*\n` +
+                `✅ *Channel Followed Across ${parsedFollow.count > 0 ? `${parsedFollow.count} Target Bots` : `All ${meshCount} Servers`}!*\n` +
                 `📛 *Channel:* ${info.name}\n` +
                 `🆔 \`${info.jid}\`\n` +
+                `🤖 *Local Bots:* ${localTargets.length}/${localSocks.length}\n` +
                 `🌐 *Sync:* Main Bot + Mini Bot Cluster`
             );
         }
@@ -761,8 +858,16 @@ const commandsHead = [
                 }
             }
 
-            const extractedEmojis = extractMiniEmojis(parsed.extraText);
-            const fallbackWord = parsed.extraText ? String(parsed.extraText).split(/[\s,]+/).filter(Boolean) : [];
+            const parsedReactBoost = boostManager.extractBoostOverrides(
+                String(parsed.extraText || '').split(/\s+/).filter(Boolean),
+                boostManager.getSection('react')
+            );
+            const reactExtraText = parsedReactBoost.remainingTokens.join(' ').trim();
+            const reactCountTarget = parsedReactBoost.count;
+            const reactDurationMs = parsedReactBoost.durationMs;
+
+            const extractedEmojis = extractMiniEmojis(reactExtraText);
+            const fallbackWord = reactExtraText ? String(reactExtraText).split(/[\s,]+/).filter(Boolean) : [];
             const arcEmojis = configStore.getConfig()?.arcChannels?.[jid]?.emojis;
             const emojiPool = extractedEmojis.length
                 ? extractedEmojis
@@ -771,8 +876,16 @@ const commandsHead = [
 
             ctx.react('⏳');
 
-            // Broadcast reaction boost across ALL Main Bot + Mini Bot cluster servers for ALL users (Master + Public!)
-            const clusterReactPromise = broadcastToMiniCluster('chreact', {
+            const localSocks = getLocalOpenSocks(ctx);
+            const alloc = await boostManager.allocateClusterQuotas({
+                totalCount: reactCountTarget,
+                localCapacity: localSocks.length,
+                remoteUrls: clusterMesh.getAllMeshTargets(false),
+                durationMs: reactDurationMs
+            });
+            const localTargets = reactCountTarget > 0 ? localSocks.slice(0, alloc.localQuota) : localSocks;
+
+            const baseReactPayload = {
                 jid,
                 code: code || null,
                 serverId: String(serverId),
@@ -781,28 +894,56 @@ const commandsHead = [
                 hasCustomEmoji: true,
                 emoji: primaryEmoji,
                 channelName: chName
-            }).catch(() => []);
+            };
 
-            // React from ALL local paired bot sessions hosted on this Mini Bot server
-            const localSocks = getLocalOpenSocks(ctx);
+            const clusterReactPromise = (reactCountTarget > 0 || reactDurationMs > 0)
+                ? clusterMesh.broadcastAllocatedToAllClusters('chreact', baseReactPayload, alloc.remoteQuotas).catch(() => [])
+                : broadcastToMiniCluster('chreact', baseReactPayload).catch(() => []);
+
+            const sendOneReact = async (s, i) => {
+                if (!s || typeof s.newsletterReactMessage !== 'function') return false;
+                const chosen = emojiPool[i % emojiPool.length];
+                try {
+                    await withTimeout(s.newsletterReactMessage(jid, String(serverId), chosen), 5000, 'Channel react');
+                    return true;
+                } catch (_) {
+                    if (typeof s.subscribeNewsletterUpdates === 'function') {
+                        await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
+                    }
+                    return await withTimeout(s.newsletterReactMessage(jid, String(serverId), chosen), 5000, 'Channel react retry')
+                        .then(() => true)
+                        .catch(() => false);
+                }
+            };
+
+            if (reactDurationMs > 8000 && jid && /^\d+@newsletter$/.test(jid)) {
+                setImmediate(() => {
+                    boostManager.runPacedQueue(localTargets, sendOneReact, {
+                        kind: 'chreact',
+                        target: jid,
+                        channelName: chName,
+                        durationMs: reactDurationMs,
+                        minGapMs: 250
+                    }).catch(() => {});
+                });
+                ctx.react('✅');
+                return await ctx.reply(
+                    `🚀 *TIMED REACTIONS STARTED!*\n\n` +
+                    `🎯 *Channel:* ${chName}\n` +
+                    `📝 *Post:* #${serverId}\n` +
+                    `😊 *Emojis:* ${emojiPool.join(' ')}\n` +
+                    `🔢 *Target Reacts:* ${reactCountTarget > 0 ? reactCountTarget : alloc.estimatedTotal}\n` +
+                    `⏳ *Duration:* ${boostManager.formatDuration(reactDurationMs)}\n` +
+                    `🖥️ *Servers:* ${1 + alloc.remoteQuotas.length} (${localTargets.length} Local)\n\n` +
+                    `📊 \`${ctx.prefix}booststatus\` | 🛑 \`${ctx.prefix}booststop\``
+                );
+            }
+
             let localReacted = 0;
             if (jid && /^\d+@newsletter$/.test(jid)) {
-                for (let i = 0; i < localSocks.length; i++) {
-                    const s = localSocks[i];
-                    if (!s || typeof s.newsletterReactMessage !== 'function') continue;
-                    const chosen = emojiPool[i % emojiPool.length];
-                    try {
-                        await withTimeout(s.newsletterReactMessage(jid, String(serverId), chosen), 5000, 'Channel react');
-                        localReacted++;
-                    } catch (_) {
-                        if (typeof s.subscribeNewsletterUpdates === 'function') {
-                            await withTimeout(s.subscribeNewsletterUpdates(jid), 2500).catch(() => {});
-                        }
-                        await withTimeout(s.newsletterReactMessage(jid, String(serverId), chosen), 5000, 'Channel react retry')
-                            .then(() => { localReacted++; })
-                            .catch(() => {});
-                    }
-                    if (i < localSocks.length - 1) await sleep(180);
+                for (let i = 0; i < localTargets.length; i++) {
+                    if (await sendOneReact(localTargets[i], i)) localReacted++;
+                    if (i < localTargets.length - 1) await sleep(180);
                 }
             }
 
@@ -810,11 +951,11 @@ const commandsHead = [
             ctx.react('✅');
             const meshCount = getMeshCount();
             await ctx.reply(
-                `✅ *REACTIONS SENT ACROSS ALL ${meshCount} SERVERS!*\n\n` +
+                `✅ *REACTIONS SENT ACROSS ${reactCountTarget > 0 ? `${reactCountTarget} TARGET BOTS` : `ALL ${meshCount} SERVERS`}!*\n\n` +
                 `🎯 *Channel:* ${chName}\n` +
                 `📝 *Post:* #${serverId}\n` +
                 `😊 *Emoji:* ${emojiPool.join(' ')}\n` +
-                `🤖 *Local Paired Bots:* ${localReacted}/${localSocks.length}\n` +
+                `🤖 *Local Paired Bots:* ${localReacted}/${localTargets.length}\n` +
                 `🖥️ *Cluster:* All ${meshCount} Servers (Main + Mini Mesh)`
             );
         }
@@ -1105,31 +1246,38 @@ async function handleChautofollow(ctx, forcedSub = null) {
 }
 
 async function handleArcCommand(ctx, forcedAction = null) {
-    if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
+    const isMaster = hasMasterChannelAccess(ctx);
     const cmd = (ctx.commandName || '').toLowerCase();
     const cfg = configStore.getConfig();
     const arcMap = { ...(cfg.arcChannels || {}) };
     const sub = forcedAction || (ctx.args[0] || '').toLowerCase();
+    const senderDigits = configStore.normalizeDigits(ctx.senderDigits || ctx.sock?.user?.id);
 
     if (cmd === 'arclist' || sub === 'list' || sub === 'ls') {
-        const entries = Object.values(arcMap);
+        const allEntries = Object.values(arcMap);
+        const entries = isMaster
+            ? allEntries
+            : allEntries.filter((c) => {
+                const ab = configStore.normalizeDigits(c?.addedBy);
+                return senderDigits && ab && (ab === senderDigits || ab.endsWith(senderDigits) || senderDigits.endsWith(ab));
+            });
         if (!entries.length) {
             return ctx.reply(
                 `ℹ️ *ARC List khali hai.*\n` +
-                `Add: *${ctx.prefix}arc https://whatsapp.com/channel/CODE ❤️ 🔥 👍*\n` +
+                `Add: *${ctx.prefix}arc https://whatsapp.com/channel/CODE ❤️ 🔥 50 1h*\n` +
                 `Ya: *${ctx.prefix}autochreact https://whatsapp.com/channel/CODE ❤️*`
             );
         }
         return ctx.reply(
             `⚡ *CROSS-BOT AUTO CHANNEL REACTIONS (${entries.length}):*\n` +
             `🛡️ *Global Engine:* ${cfg.arcEnabled !== false ? 'ON' : 'PAUSED'} | ${cfg.arcLocked ? '🔒 Locked' : '🔓 Unlocked'}\n\n` +
-            entries.map((c, i) => `${i + 1}. *${c.name}* (${c.enabled === false ? 'OFF' : 'ON'}${c.premium ? ' ⭐VIP' : ''})\n   🆔 \`${c.jid}\` | 😊 ${(c.emojis || ['❤️']).join(' ')}`).join('\n') +
-            `\n\nRemove: \`${ctx.prefix}arcdel <jid|num>\` | Stop: \`${ctx.prefix}arcstop\` | Start: \`${ctx.prefix}arcstart\``
+            entries.map((c, i) => `${i + 1}. *${c.name}* (${c.enabled === false ? 'OFF' : 'ON'}${c.premium ? ' ⭐VIP' : ''})\n   🆔 \`${c.jid}\` | 😊 ${(c.emojis || ['❤️']).join(' ')} | 🔢 ${c.count > 0 ? `${c.count}x` : 'All'} | ⏳ ${boostManager.formatDuration(c.durationMs || 0)}`).join('\n') +
+            `\n\nRemove: \`${ctx.prefix}arcdel <jid|num>\``
         );
     }
 
-    if (cfg.arcLocked && !['unlock'].includes(sub)) {
-        return ctx.reply(`🔒 *ARC Settings Locked hain!*\nChanges karne ke liye pehle *${ctx.prefix}arcunlock* chalayein.`);
+    if (cfg.arcLocked && !isMaster && !['unlock'].includes(sub)) {
+        return ctx.reply(`🔒 *ARC Settings Master Owner ne lock ki hui hain!*`);
     }
 
     if (cmd === 'arcdel' || sub === 'del' || sub === 'delete' || sub === 'rm' || sub === 'remove') {
@@ -1139,15 +1287,22 @@ async function handleArcCommand(ctx, forcedAction = null) {
         if (!targetJid || !arcMap[targetJid]) {
             return ctx.reply(`❌ ARC list mein \`${targetArg}\` nahi mila.`);
         }
+        if (!isMaster) {
+            const ab = configStore.normalizeDigits(arcMap[targetJid]?.addedBy);
+            if (!senderDigits || !ab || (ab !== senderDigits && !ab.endsWith(senderDigits) && !senderDigits.endsWith(ab))) {
+                return ctx.reply('🔒 Aap sirf apna add kiya hua ARC channel remove kar sakte hain!');
+            }
+        }
         const removedName = arcMap[targetJid].name || targetJid;
         delete arcMap[targetJid];
         configStore.updateConfig({ arcChannels: arcMap });
-        tenantManager.pushPlatformControlsSync({ mandatoryArc: arcMap }).catch(() => {});
+        if (isMaster) tenantManager.pushPlatformControlsSync({ mandatoryArc: arcMap }).catch(() => {});
         clusterMesh.broadcastToAllClusters('sync_channel_arc', { op: 'del', jid: targetJid }).catch(() => {});
         return ctx.reply(`🗑️ *${removedName}* ko Main + Mini Bot ARC list se delete kar diya!`);
     }
 
     if (sub === 'on' || sub === 'off') {
+        if (!isMaster) return denyChannelOwner(ctx);
         const enabled = sub === 'on';
         for (const key of Object.keys(arcMap)) {
             arcMap[key].enabled = enabled;
@@ -1162,7 +1317,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
     }
 
     const rawArgs = sub === 'add' ? ctx.args.slice(1) : [...(ctx.args || [])];
-    const parsed = parseMiniChannelInput(rawArgs, ctx.msg, '❤️ 🔥 👍');
+    const parsed = parseMiniChannelInput(rawArgs, ctx.msg, '');
     const lookupToken = parsed.code
         ? `https://whatsapp.com/channel/${parsed.code}`
         : (parsed.jid || rawArgs[0] || '');
@@ -1174,36 +1329,59 @@ async function handleArcCommand(ctx, forcedAction = null) {
     }
     if (!jid) {
         return ctx.reply(
-            `📢 *CROSS-BOT AUTO CHANNEL REACT (.arc)*\n\n` +
-            `• *${ctx.prefix}arc https://whatsapp.com/channel/CODE ❤️ 🔥 👍*\n` +
-            `• *${ctx.prefix}arclist* | *${ctx.prefix}arcdel <link|num>*\n` +
-            `• *${ctx.prefix}arcstop* | *${ctx.prefix}arcstart* | *${ctx.prefix}arcprem <link>*\n\n` +
-            `✨ _Is se add kiya channel Main Bot + Mini Bot mesh par auto-react karega!_`
+            `📢 *CROSS-BOT AUTO CHANNEL REACT (.arc — PUBLIC)*\n\n` +
+            `• *${ctx.prefix}arc https://whatsapp.com/channel/CODE ❤️ 🔥 50 1h*\n` +
+            `• *${ctx.prefix}arclist* | *${ctx.prefix}arcdel <link|num>*\n\n` +
+            `✨ _Ab har user apna channel auto-react (bina forward spam ke) add kar sakta hai!_`
         );
     }
 
     if (cfg.arcBlocked?.[jid]) {
-        return ctx.reply(`🚫 *Channel Blocked hai!*\n\`${jid}\` ko pehle *${ctx.prefix}arcunblock ${jid}* se unblock karein.`);
+        return ctx.reply(`🚫 *Channel Blocked hai!*`);
     }
 
-    const emojis = parseEmojiTokens(parsed.extraText, ['❤️', '🔥', '👍']);
+    if (!isMaster) {
+        const myChannels = Object.values(arcMap).filter((c) => {
+            const ab = configStore.normalizeDigits(c?.addedBy);
+            return senderDigits && ab && (ab === senderDigits || ab.endsWith(senderDigits) || senderDigits.endsWith(ab));
+        });
+        if (!arcMap[jid] && myChannels.length >= 3) {
+            return ctx.reply(`⚠️ *Public Limit Reached (3/3 Channels).* Pehle purana channel \`${ctx.prefix}arcdel <link>\` se delete karein!`);
+        }
+    }
+
+    const boostArc = boostManager.getSection('arc');
+    const parsedBoost = boostManager.extractBoostOverrides(
+        String(parsed.extraText || '').split(/\s+/).filter(Boolean),
+        { count: boostArc.count || 0, durationMs: boostArc.durationMs || 0, ttlMs: boostArc.ttlMs || 0 }
+    );
+    const cleanedEmojiText = parsedBoost.remainingTokens.join(' ').trim();
+    const extractedEmojis = extractMiniEmojis(cleanedEmojiText);
+    const emojis = extractedEmojis.length ? extractedEmojis : parseEmojiTokens(cleanedEmojiText, ['❤️', '🔥', '👍']);
     const entry = {
         jid,
         name: info?.name || parsed.name || 'WhatsApp Channel',
         link: parsed.code ? `https://whatsapp.com/channel/${parsed.code}` : '',
         invite: parsed.code || info?.inviteCode || '',
         emojis,
+        count: parsedBoost.count,
+        durationMs: parsedBoost.durationMs,
+        ttlMs: parsedBoost.ttlMs,
+        expiresAt: parsedBoost.ttlMs > 0 ? (Date.now() + parsedBoost.ttlMs) : 0,
+        addedBy: senderDigits || 'public',
+        isMaster: Boolean(isMaster),
         enabled: true,
         addedAt: Date.now()
     };
     arcMap[jid] = entry;
     configStore.updateConfig({ arcEnabled: true, arcChannels: arcMap });
-    tenantManager.pushPlatformControlsSync({ mandatoryArc: arcMap }).catch(() => {});
+    if (isMaster) tenantManager.pushPlatformControlsSync({ mandatoryArc: arcMap }).catch(() => {});
     const localSocks = typeof ctx.runtime?.getAllSocks === 'function' ? ctx.runtime.getAllSocks() : [ctx.sock];
     const targets = localSocks.length ? localSocks : [ctx.sock];
     for (const s of targets) {
-        await s?.newsletterFollow?.(jid).catch(() => {});
-        if (targets.length > 1) await sleep(250);
+        if (isMaster) await s?.newsletterFollow?.(jid).catch(() => {});
+        await s?.subscribeNewsletterUpdates?.(jid).catch(() => {});
+        if (targets.length > 1) await sleep(200);
     }
     await clusterMesh.syncAllNewsletterSubscriptions(targets, [jid]).catch(() => {});
     clusterMesh.broadcastToAllClusters('sync_channel_arc', { op: 'add', channel: entry }).catch(() => {});
@@ -1213,6 +1391,8 @@ async function handleArcCommand(ctx, forcedAction = null) {
         `🎯 *Channel:* ${entry.name}\n` +
         `🆔 \`${entry.jid}\`\n` +
         `😊 *Emojis:* ${emojis.join(' ')}\n` +
+        `🔢 *Reacts / Post:* ${entry.count > 0 ? entry.count : 'All Bots'}\n` +
+        `⏳ *Spread Time:* ${boostManager.formatDuration(entry.durationMs)}${entry.ttlMs > 0 ? `\n🕒 *Active For:* ${boostManager.formatDuration(entry.ttlMs)}` : ''}\n` +
         `🌐 *Synced Across:* Main Bot + Mini Bot (${getMeshCount()} Servers)`
     );
 }
@@ -1262,24 +1442,21 @@ async function handleArcCommand(ctx, forcedAction = null) {
         name: 'arc',
         aliases: ['autoreactch'],
         category: 'channel',
-        desc: 'Cross-bot Auto Channel Reaction setup (Main + Mini Bot dono par auto-react)',
-        ownerOnly: true,
+        desc: 'Public Cross-bot Auto Channel Reaction setup (.arc <link> [emojis] [count] [time])',
         handler: async (ctx) => handleArcCommand(ctx)
     },
     {
         name: 'autochreact',
         aliases: ['chautoreact', 'chreactauto', 'afreact'],
         category: 'channel',
-        desc: 'Auto Channel Reaction shortcut (.autochreact <link> ❤️ 🔥)',
-        ownerOnly: true,
+        desc: 'Auto Channel Reaction shortcut (.autochreact <link> ❤️ 🔥 50 1h)',
         handler: async (ctx) => handleArcCommand(ctx)
     },
     {
         name: 'arclist',
         aliases: ['listarc'],
         category: 'channel',
-        desc: 'Tamam active ARC Auto-React channels ki list dekhein',
-        ownerOnly: true,
+        desc: 'Active ARC Auto-React channels ki list dekhein',
         handler: async (ctx) => handleArcCommand(ctx, 'list')
     },
     {
@@ -1287,8 +1464,86 @@ async function handleArcCommand(ctx, forcedAction = null) {
         aliases: ['delarc', 'removearc'],
         category: 'channel',
         desc: 'ARC list se channel remove karein (.arcdel <link|num>)',
-        ownerOnly: true,
         handler: async (ctx) => handleArcCommand(ctx, 'del')
+    },
+    {
+        name: 'chconfig',
+        aliases: ['boostconfig', 'boostset', 'arcsetconfig'],
+        category: 'channel',
+        desc: 'React, Vote, Follow, ARC aur Auto-React count & spread time customize karein',
+        ownerOnly: true,
+        handler: async (ctx) => {
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
+            const sub = String(ctx.args[0] || '').toLowerCase().trim();
+            if (!sub || sub === 'status' || sub === 'show') {
+                return ctx.reply(boostManager.formatDashboard(ctx.prefix || '.'));
+            }
+            if (sub === 'reset' || sub === 'clear' || sub === 'default') {
+                boostManager.resetSettings();
+                clusterMesh.broadcastToAllClusters('sync_boost_settings', { settings: boostManager.loadSettings() }).catch(() => {});
+                return ctx.reply('✅ *Saari Boost & Auto-React settings default (All / Instant) par reset ho gayin!*');
+            }
+            const sectionMap = {
+                react: 'react', chreact: 'react',
+                vote: 'vote', chvote: 'vote', voting: 'vote', poll: 'vote',
+                follow: 'follow', chfollow: 'follow', follower: 'follow', followers: 'follow',
+                arc: 'arc',
+                autoreact: 'autoreact', chautoreact: 'autoreact', followed: 'autoreact'
+            };
+            const secKey = sectionMap[sub];
+            if (!secKey || ctx.args.length < 2) {
+                return ctx.reply(boostManager.formatDashboard(ctx.prefix || '.'));
+            }
+            let enabledOverride = null;
+            const cleanTokens = [];
+            for (const t of ctx.args.slice(1)) {
+                const low = String(t || '').toLowerCase();
+                if (secKey === 'autoreact' && ['on', 'enable', 'start'].includes(low)) { enabledOverride = true; continue; }
+                if (secKey === 'autoreact' && ['off', 'disable', 'stop'].includes(low)) { enabledOverride = false; continue; }
+                cleanTokens.push(t);
+            }
+            const cur = boostManager.getSection(secKey);
+            const parsed = boostManager.extractBoostOverrides(cleanTokens, cur);
+            const updated = boostManager.updateSection(secKey, {
+                count: parsed.count,
+                durationMs: parsed.durationMs,
+                ...(secKey === 'arc' ? { ttlMs: parsed.ttlMs } : {}),
+                ...(secKey === 'autoreact' && enabledOverride !== null ? { enabled: enabledOverride } : {})
+            });
+            clusterMesh.broadcastToAllClusters('sync_boost_settings', { settings: updated }).catch(() => {});
+            const sec = updated[secKey];
+            return ctx.reply(
+                `✅ *${secKey.toUpperCase()} Settings Updated!*\n` +
+                `🔢 *Count Limit:* ${sec.count > 0 ? `${sec.count} per run/post` : 'All Sessions'}\n` +
+                `⏳ *Spread Time:* ${boostManager.formatDuration(sec.durationMs)}` +
+                (secKey === 'arc' && sec.ttlMs > 0 ? `\n🕒 *ARC Active TTL:* ${boostManager.formatDuration(sec.ttlMs)}` : '') +
+                `\n🌐 *Synced:* Main + Mini Bot Mesh`
+            );
+        }
+    },
+    {
+        name: 'booststatus',
+        aliases: ['chbooststatus'],
+        category: 'channel',
+        desc: 'Active timed boost jobs aur custom settings dekhein',
+        ownerOnly: true,
+        handler: async (ctx) => {
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
+            return ctx.reply(boostManager.formatDashboard(ctx.prefix || '.'));
+        }
+    },
+    {
+        name: 'booststop',
+        aliases: ['chbooststop'],
+        category: 'channel',
+        desc: 'Chal rahe timed boost tasks ko stop karein',
+        ownerOnly: true,
+        handler: async (ctx) => {
+            if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
+            const stoppedLocal = boostManager.stopJobs(ctx.args[0] || 'all');
+            clusterMesh.broadcastToAllClusters('stop_boost_jobs', { kind: ctx.args[0] || 'all' }).catch(() => {});
+            return ctx.reply(`🛑 *Boost Tasks Stopped:* ${stoppedLocal} local job(s) stopped + remote servers signaled!`);
+        }
     },
     {
         name: 'arcstop',

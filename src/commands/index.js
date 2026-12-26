@@ -13,7 +13,8 @@ const modules = [
     ...require('./downloader'),
     ...require('./tools'),
     ...require('./soundSticker'),
-    ...require('./stickersAndAi')
+    ...require('./stickersAndAi'),
+    ...require('./games')
 ];
 
 const commandMap = new Map();

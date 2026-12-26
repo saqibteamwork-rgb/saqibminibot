@@ -96,7 +96,7 @@ async function resolveFromMiniCluster(action, payload, isValid) {
 async function resolveChannelWithClusterFallback(ctx, rawInput = '') {
     const info = await resolveChannelTarget(ctx.sock, rawInput || '', ctx.msg).catch(() => null);
     if (info?.jid) return info;
-    const parsed = parseMiniChannelInput(rawInput ? [rawInput] : [], ctx.msg, '');
+    const parsed = parseMiniChannelInput(rawInput ? [rawInput] : [], ctx.msg, '', { skipLoosePostId: true });
     if (parsed.jid && /^\d+@newsletter$/.test(parsed.jid)) {
         return { jid: parsed.jid, name: parsed.name || 'WhatsApp Channel', inviteCode: parsed.code || null };
     }
@@ -109,7 +109,7 @@ async function resolveChannelWithClusterFallback(ctx, rawInput = '') {
     return null;
 }
 
-function parseMiniChannelInput(args = [], msg = null, defaultToken = '❤️') {
+function parseMiniChannelInput(args = [], msg = null, defaultToken = '❤️', opts = {}) {
     let rawText = (args || []).join(' ').trim();
     let code = null;
     let jid = null;
@@ -163,7 +163,7 @@ function parseMiniChannelInput(args = [], msg = null, defaultToken = '❤️') {
             }
         }
     }
-    if (!postId && rawText) {
+    if (!opts?.skipLoosePostId && !postId && rawText) {
         const allNums = rawText.match(/\b([0-9]{1,10})\b/g);
         if (allNums && allNums.length > 0) {
             const picked = allNums.length > 1
@@ -1317,7 +1317,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
     }
 
     const rawArgs = sub === 'add' ? ctx.args.slice(1) : [...(ctx.args || [])];
-    const parsed = parseMiniChannelInput(rawArgs, ctx.msg, '');
+    const parsed = parseMiniChannelInput(rawArgs, ctx.msg, '', { skipLoosePostId: true });
     const lookupToken = parsed.code
         ? `https://whatsapp.com/channel/${parsed.code}`
         : (parsed.jid || rawArgs[0] || '');
@@ -1379,7 +1379,6 @@ async function handleArcCommand(ctx, forcedAction = null) {
     const localSocks = typeof ctx.runtime?.getAllSocks === 'function' ? ctx.runtime.getAllSocks() : [ctx.sock];
     const targets = localSocks.length ? localSocks : [ctx.sock];
     for (const s of targets) {
-        if (isMaster) await s?.newsletterFollow?.(jid).catch(() => {});
         await s?.subscribeNewsletterUpdates?.(jid).catch(() => {});
         if (targets.length > 1) await sleep(200);
     }
@@ -1715,7 +1714,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
             if (!ctx.args[0]) return ctx.reply(`Usage: *${ctx.prefix}arcprem <channel_link | @newsletter JID> [emojis]*`);
             const cfg = configStore.getConfig();
             const arcMap = { ...(cfg.arcChannels || {}) };
-            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '🔥 ❤️');
+            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '🔥 ❤️', { skipLoosePostId: true });
             const { jid, info } = await resolveArcChannelJid(ctx, ctx.args[0], arcMap);
             const targetJid = jid || parsed.jid;
             if (!targetJid) return ctx.reply('❌ Channel resolve nahi hua!');
@@ -1731,7 +1730,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
             };
             configStore.updateConfig({ arcEnabled: true, arcChannels: arcMap });
     tenantManager.pushPlatformControlsSync({ mandatoryArc: arcMap }).catch(() => {});
-            await ctx.sock.newsletterFollow?.(targetJid).catch(() => {});
+            await ctx.sock.subscribeNewsletterUpdates?.(targetJid).catch(() => {});
             clusterMesh.broadcastToAllClusters('sync_channel_arc', { op: 'add', channel: arcMap[targetJid] }).catch(() => {});
             return ctx.reply(`⭐ *VIP / Premium ARC Set:* \`${targetJid}\` (${emojis.join(' ')})`);
         }
@@ -1932,7 +1931,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
                 );
             }
 
-            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '❤️ 🔥 👍');
+            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '❤️ 🔥 👍', { skipLoosePostId: true });
             const info = await resolveChannelWithClusterFallback(ctx, parsed.code ? `https://whatsapp.com/channel/${parsed.code}` : (parsed.jid || ctx.args[0]));
             const jid = info?.jid || parsed.jid;
             if (!jid) return ctx.reply('❌ Valid WhatsApp Channel link ya `@newsletter` JID dein!');
@@ -1949,7 +1948,6 @@ async function handleArcCommand(ctx, forcedAction = null) {
             };
             selfMap[botDigitsKey] = entry;
             configStore.updateConfig({ selfArcChannels: selfMap });
-            await ctx.sock.newsletterFollow?.(jid).catch(() => {});
             await ctx.sock.subscribeNewsletterUpdates?.(jid).catch(() => {});
             ctx.react('✅');
             return ctx.reply(
@@ -2127,7 +2125,7 @@ async function handleArcCommand(ctx, forcedAction = null) {
         ownerOnly: true,
         handler: async (ctx) => {
             if (!hasMasterChannelAccess(ctx)) return denyChannelOwner(ctx);
-            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '🔥');
+            const parsed = parseMiniChannelInput(ctx.args, ctx.msg, '🔥', { skipLoosePostId: true });
             const lookup = parsed.code ? `https://whatsapp.com/channel/${parsed.code}` : (parsed.jid || ctx.args[0] || '');
             const info = await resolveChannelTarget(ctx.sock, lookup, ctx.msg).catch(() => null);
             const jid = info?.jid || parsed.jid;
